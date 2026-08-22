@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>DEBUG — Scan QR</title>
+<script src="js/jsQR.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,sans-serif;background:#1a3a2a;color:#fff;padding:20px;min-height:100vh}
+h2{margin-bottom:16px;font-size:20px}
+.btn{display:block;width:100%;padding:18px;background:#2a6a3a;border:2px solid rgba(255,255,255,.5);
+  border-radius:14px;color:#fff;font-size:18px;font-weight:700;cursor:pointer;margin-bottom:12px}
+.log{background:rgba(0,0,0,.4);border-radius:10px;padding:14px;margin-top:16px;
+  font-size:13px;font-family:monospace;line-height:1.8;min-height:100px;word-break:break-all}
+.ok{color:#4cff8a}.err{color:#ff6b6b}.info{color:#ffe082}
+img#preview{max-width:100%;border-radius:8px;margin-top:12px;display:none}
+</style>
+</head>
+<body>
+
+<h2>🔍 Debug — Scan QR Code</h2>
+
+<!-- Input file qui déclenche la caméra native -->
+<input type="file" id="qr-input" accept="image/*" capture="environment"
+       style="position:absolute;opacity:0;pointer-events:none;width:1px;height:1px">
+
+<button class="btn" onclick="document.getElementById('qr-input').click()">
+  📷 Ouvrir la caméra
+</button>
+
+<button class="btn" onclick="document.getElementById('qr-input2').click()" style="background:#2a3a6a">
+  🖼️ Choisir une image (galerie)
+</button>
+<input type="file" id="qr-input2" accept="image/*"
+       style="position:absolute;opacity:0;pointer-events:none;width:1px;height:1px">
+
+<div class="log" id="log">En attente…</div>
+<img id="preview">
+
+<script>
+var log = document.getElementById('log');
+var preview = document.getElementById('preview');
+
+function addLog(msg, type) {
+    var cls = type || 'info';
+    var line = document.createElement('div');
+    line.className = cls;
+    line.textContent = '[' + new Date().toLocaleTimeString() + '] ' + msg;
+    log.appendChild(line);
+    log.scrollTop = log.scrollHeight;
+}
+
+// Vérifie que jsQR est chargé
+addLog('jsQR chargé : ' + (typeof jsQR !== 'undefined' ? 'OUI ✓' : 'NON ✗'),
+       typeof jsQR !== 'undefined' ? 'ok' : 'err');
+
+function processFile(file) {
+    if (!file) { addLog('Aucun fichier reçu', 'err'); return; }
+
+    addLog('Fichier reçu : ' + file.name + ' (' + Math.round(file.size/1024) + ' Ko, ' + file.type + ')', 'ok');
+
+    var reader = new FileReader();
+
+    reader.onerror = function() { addLog('FileReader erreur : ' + reader.error, 'err'); };
+
+    reader.onload = function(e) {
+        addLog('FileReader OK — image chargée', 'ok');
+
+        // Affiche un aperçu
+        preview.src = e.target.result;
+        preview.style.display = 'block';
+
+        var img = new Image();
+
+        img.onerror = function() { addLog('Erreur chargement Image()', 'err'); };
+
+        img.onload = function() {
+            addLog('Image dimensions : ' + img.width + ' x ' + img.height + ' px', 'info');
+
+            // Canvas pour jsQR
+            var canvas = document.createElement('canvas');
+            var maxSize = 1024;
+            var scale = Math.min(maxSize / img.width, maxSize / img.height, 1);
+            canvas.width  = Math.round(img.width  * scale);
+            canvas.height = Math.round(img.height * scale);
+            addLog('Canvas redimensionné : ' + canvas.width + ' x ' + canvas.height, 'info');
+
+            var ctx = canvas.getContext('2d');
+            try {
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                addLog('drawImage OK', 'ok');
+            } catch(e) {
+                addLog('drawImage ERREUR : ' + e.message, 'err'); return;
+            }
+
+            var imageData;
+            try {
+                imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                addLog('getImageData OK (' + imageData.data.length + ' octets)', 'ok');
+            } catch(e) {
+                addLog('getImageData ERREUR : ' + e.message, 'err'); return;
+            }
+
+            addLog('Lancement jsQR…', 'info');
+            var t0 = Date.now();
+            var code;
+            try {
+                code = jsQR(imageData.data, imageData.width, imageData.height, {
+                    inversionAttempts: 'attemptBoth'
+                });
+            } catch(e) {
+                addLog('jsQR ERREUR : ' + e.message, 'err'); return;
+            }
+            addLog('jsQR terminé en ' + (Date.now()-t0) + ' ms', 'info');
+
+            if (code && code.data) {
+                addLog('✅ QR DÉTECTÉ : "' + code.data + '"', 'ok');
+                if (code.data === 'DOLIPOINTAGE:IN') {
+                    addLog('→ Reconnu : ENTRÉE ✓', 'ok');
+                } else if (code.data === 'DOLIPOINTAGE:OUT') {
+                    addLog('→ Reconnu : SORTIE ✓', 'ok');
+                } else {
+                    addLog('→ Valeur non reconnue (attendu : DOLIPOINTAGE:IN ou DOLIPOINTAGE:OUT)', 'err');
+                }
+            } else {
+                addLog('❌ Aucun QR Code détecté dans cette image', 'err');
+                addLog('Causes possibles : image floue, QR trop petit, luminosité insuffisante', 'info');
+            }
+        };
+        img.src = e.target.result;
+    };
+
+    reader.readAsDataURL(file);
+}
+
+// Événement caméra
+document.getElementById('qr-input').addEventListener('change', function(e) {
+    addLog('Événement change déclenché (caméra)', 'ok');
+    processFile(this.files[0]);
+    this.value = ''; // reset pour pouvoir réessayer
+});
+
+// Événement galerie
+document.getElementById('qr-input2').addEventListener('change', function(e) {
+    addLog('Événement change déclenché (galerie)', 'ok');
+    processFile(this.files[0]);
+    this.value = '';
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,46 @@
+<?php
+/* Copyright (C) 2026 DOLIEXPERT
+ * Page À propos du module DOLIPOINTAGE
+ */
+
+$res = 0;
+if (!$res && file_exists('../main.inc.php'))          { $res = @include '../main.inc.php'; }
+if (!$res && file_exists('../../main.inc.php'))        { $res = @include '../../main.inc.php'; }
+if (!$res && file_exists('../../../main.inc.php'))     { $res = @include '../../../main.inc.php'; }
+if (!$res && file_exists('../../../../main.inc.php'))  { $res = @include '../../../../main.inc.php'; }
+if (!$res) { die('Impossible de trouver main.inc.php.'); }
+
+// La fonction dolipointage_admin_prepare_head() est dans la lib — pas dans setup.php
+require_once DOL_DOCUMENT_ROOT . '/core/lib/admin.lib.php';
+dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+$langs->loadLangs(['dolipointage@dolipointage', 'admin']);
+
+if (!$user->admin) { accessforbidden(); }
+
+llxHeader('', 'À propos — DOLIPOINTAGE', '');
+
+$linkback = '<a href="' . DOL_URL_ROOT . '/admin/modules.php?restore_lastsearch_values=1">'
+    . $langs->trans('BackToModuleList') . '</a>';
+
+print load_fiche_titre('DOLIPOINTAGE', $linkback, 'dolipointage@dolipointage');
+
+$head = dolipointage_admin_prepare_head();
+print dol_get_fiche_head($head, 'about', $langs->trans('ModuleDolipointageDescription'), -1, 'dolipointage@dolipointage');
+print dol_get_fiche_end();
+
+print '<table class="noborder centpercent">';
+print '<tr class="oddeven"><td class="titlefield" style="width:30%">Module</td><td><b>DOLIPOINTAGE</b></td></tr>';
+print '<tr class="oddeven"><td>Version</td><td>1.0.0</td></tr>';
+print '<tr class="oddeven"><td>Éditeur</td><td>DOLIEXPERT</td></tr>';
+print '<tr class="oddeven"><td>Description</td><td>' . $langs->trans('ModuleDolipointageDescription') . '</td></tr>';
+print '<tr class="oddeven"><td>Compatibilité</td><td>Dolibarr 16+ — PHP 7.4+</td></tr>';
+print '<tr class="oddeven"><td>Tables SQL créées</td><td>';
+print '<code>llx_dolipointage_events</code><br>';
+print '<code>llx_dolipointage_tokens</code><br>';
+print '<code>llx_dolipointage_config</code><br>';
+print '<code>llx_dolipointage_user_config</code>';
+print '</td></tr>';
+print '</table>';
+
+llxFooter();
+$db->close();

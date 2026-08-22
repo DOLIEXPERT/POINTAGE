@@ -1,0 +1,283 @@
+<?php
+/* Copyright (C) 2026 DOLIEXPERT
+ * Page d'administration et de configuration du module DOLIPOINTAGE
+ */
+
+$res = 0;
+if (!$res && file_exists('../main.inc.php'))          { $res = @include '../main.inc.php'; }
+if (!$res && file_exists('../../main.inc.php'))        { $res = @include '../../main.inc.php'; }
+if (!$res && file_exists('../../../main.inc.php'))     { $res = @include '../../../main.inc.php'; }
+if (!$res && file_exists('../../../../main.inc.php'))  { $res = @include '../../../../main.inc.php'; }
+if (!$res) { die('Impossible de trouver main.inc.php.'); }
+
+require_once DOL_DOCUMENT_ROOT . '/core/lib/admin.lib.php';
+dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+
+$langs->loadLangs(['dolipointage@dolipointage', 'admin']);
+
+if (!$user->admin) { accessforbidden(); }
+if (empty($conf->dolipointage->enabled)) { accessforbidden('Module DOLIPOINTAGE non activé'); }
+
+// ─────────────────────────────────────────────────────────────────────
+// TRAITEMENT DU FORMULAIRE (POST)
+// ─────────────────────────────────────────────────────────────────────
+$action = GETPOST('action', 'aZ09');
+
+if ($action === 'update' && $user->admin) {
+    $error = 0;
+
+    $mode_journee      = GETPOST('DOLIPOINTAGE_MODE_JOURNEE',      'int');
+    $pause_active      = GETPOST('DOLIPOINTAGE_PAUSE_ACTIVE',      'int');
+    $pause_duree       = GETPOST('DOLIPOINTAGE_PAUSE_DUREE',       'int');
+    $pause_seuil       = GETPOST('DOLIPOINTAGE_PAUSE_SEUIL',       'int');
+    $retard_defaut     = GETPOST('DOLIPOINTAGE_RETARD_DEFAUT',     'int');
+    $responsable_id    = GETPOST('DOLIPOINTAGE_RESPONSABLE_ID',    'int');
+    $telegram_token   = GETPOST('DOLIPOINTAGE_TELEGRAM_TOKEN',   'alphanohtml');
+    $telegram_chat_id = GETPOST('DOLIPOINTAGE_TELEGRAM_CHAT_ID', 'alphanohtml');
+    $heure_cron       = GETPOST('DOLIPOINTAGE_HEURE_CRON',        'alphanohtml');
+
+    if (!in_array($mode_journee, [1, 2])) {
+        $error++;
+        setEventMessages('Mode journée invalide.', null, 'errors');
+    }
+    if ($pause_duree <= 0 || $pause_duree > 120) {
+        $error++;
+        setEventMessages('La durée de pause doit être entre 1 et 120 minutes.', null, 'errors');
+    }
+    if ($retard_defaut < 0 || $retard_defaut > 60) {
+        $error++;
+        setEventMessages('Le seuil de retard doit être entre 0 et 60 minutes.', null, 'errors');
+    }
+
+    if (!$error) {
+        dolibarr_set_const($db, 'DOLIPOINTAGE_MODE_JOURNEE',    $mode_journee,    'chaine', 0, '', $conf->entity);
+        dolibarr_set_const($db, 'DOLIPOINTAGE_PAUSE_ACTIVE',    $pause_active,    'yesno',  0, '', $conf->entity);
+        dolibarr_set_const($db, 'DOLIPOINTAGE_PAUSE_DUREE',     $pause_duree,     'chaine', 0, '', $conf->entity);
+        dolibarr_set_const($db, 'DOLIPOINTAGE_PAUSE_SEUIL',     $pause_seuil,     'chaine', 0, '', $conf->entity);
+        dolibarr_set_const($db, 'DOLIPOINTAGE_RETARD_DEFAUT',   $retard_defaut,   'chaine', 0, '', $conf->entity);
+        dolibarr_set_const($db, 'DOLIPOINTAGE_RESPONSABLE_ID',  $responsable_id,  'chaine', 0, '', $conf->entity);
+        dolibarr_set_const($db, 'DOLIPOINTAGE_TELEGRAM_TOKEN',   $telegram_token,   'chaine', 0, '', $conf->entity);
+        dolibarr_set_const($db, 'DOLIPOINTAGE_TELEGRAM_CHAT_ID', $telegram_chat_id, 'chaine', 0, '', $conf->entity);
+        dolibarr_set_const($db, 'DOLIPOINTAGE_HEURE_CRON',       $heure_cron,       'chaine', 0, '', $conf->entity);
+
+        setEventMessages($langs->trans('SetupSaved'), null, 'mesgs');
+        header('Location: ' . $_SERVER['PHP_SELF']);
+        exit;
+    }
+}
+
+// Régénération de la clé API de la pointeuse (re-chiffrée pour CETTE instance)
+if ($action === 'regen_apikey' && $user->admin) {
+    $newkey = bin2hex(random_bytes(16));
+    dolibarr_set_const($db, 'DOLIPOINTAGE_API_KEY', $newkey, 'chaine', 0, 'Cle API pointeuse', $conf->entity);
+    setEventMessages('Nouvelle clé API générée.', null, 'mesgs');
+    header('Location: ' . $_SERVER['PHP_SELF']);
+    exit;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// RÉCUPÉRATION DES VALEURS ACTUELLES
+// ─────────────────────────────────────────────────────────────────────
+$mode_journee    = getDolGlobalInt('DOLIPOINTAGE_MODE_JOURNEE',    1);
+$pause_active    = getDolGlobalInt('DOLIPOINTAGE_PAUSE_ACTIVE',    0);
+$pause_duree     = getDolGlobalInt('DOLIPOINTAGE_PAUSE_DUREE',     45);
+$pause_seuil     = getDolGlobalInt('DOLIPOINTAGE_PAUSE_SEUIL',     360);
+$retard_defaut   = getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT',   10);
+$responsable_id  = getDolGlobalInt('DOLIPOINTAGE_RESPONSABLE_ID',  1);
+$telegram_token   = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_TOKEN',   '');
+$telegram_chat_id = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_CHAT_ID', '');
+$heure_cron       = getDolGlobalString('DOLIPOINTAGE_HEURE_CRON',        '20:00');
+
+$sql_users = "SELECT u.rowid, u.firstname, u.lastname"
+    . " FROM " . MAIN_DB_PREFIX . "user u"
+    . " WHERE u.statut = 1 AND u.entity IN (0, " . (int)$conf->entity . ")"
+    . " AND u.employee = 1"
+    . " ORDER BY u.lastname ASC";
+$resql_users = $db->query($sql_users);
+$list_users  = [];
+if ($resql_users) {
+    while ($obj = $db->fetch_object($resql_users)) {
+        $list_users[$obj->rowid] = trim($obj->firstname . ' ' . $obj->lastname);
+    }
+    $db->free($resql_users);
+}
+if (empty($list_users)) {
+    $sql_users2 = "SELECT u.rowid, u.firstname, u.lastname"
+        . " FROM " . MAIN_DB_PREFIX . "user u"
+        . " WHERE u.statut = 1 AND u.entity IN (0, " . (int)$conf->entity . ")"
+        . " AND u.admin = 1 ORDER BY u.lastname ASC";
+    $resql2 = $db->query($sql_users2);
+    if ($resql2) {
+        while ($obj = $db->fetch_object($resql2)) {
+            $list_users[$obj->rowid] = trim($obj->firstname . ' ' . $obj->lastname);
+        }
+        $db->free($resql2);
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// AFFICHAGE
+// ─────────────────────────────────────────────────────────────────────
+$page_name = $langs->trans('MenuPointageParametres');
+
+llxHeader('', $page_name, '');
+
+$linkback = '<a href="' . DOL_URL_ROOT . '/admin/modules.php?restore_lastsearch_values=1">'
+    . $langs->trans('BackToModuleList') . '</a>';
+
+print load_fiche_titre($page_name, $linkback, 'dolipointage@dolipointage');
+
+$head = dolipointage_admin_prepare_head();
+print dol_get_fiche_head($head, 'setup', $langs->trans('ModuleDolipointageDescription'), -1, 'dolipointage@dolipointage');
+print dol_get_fiche_end();
+
+print '<form action="' . $_SERVER['PHP_SELF'] . '" method="POST">';
+print '<input type="hidden" name="token" value="' . newToken() . '">';
+print '<input type="hidden" name="action" value="update">';
+
+// ── Mode journée ──────────────────────────────────────────────────────
+print '<table class="noborder centpercent">';
+print '<tr class="liste_titre"><td colspan="3"><b>' . $langs->trans('ParamModeJournee') . '</b></td></tr>';
+
+print '<tr class="oddeven">';
+print '<td class="titlefield">' . $langs->trans('ParamModeJournee') . '</td>';
+print '<td>';
+print '<select name="DOLIPOINTAGE_MODE_JOURNEE" class="flat">';
+print '<option value="1"' . ($mode_journee == 1 ? ' selected' : '') . '>' . $langs->trans('ParamModeJournee1') . '</option>';
+print '<option value="2"' . ($mode_journee == 2 ? ' selected' : '') . '>' . $langs->trans('ParamModeJournee2') . '</option>';
+print '</select>';
+print '</td>';
+print '<td class="opacitymedium">' . $langs->trans('ParamModeJournee') . '</td>';
+print '</tr>';
+print '</table>';
+
+print '<br>';
+
+// ── Pause déjeuner ────────────────────────────────────────────────────
+print '<table class="noborder centpercent">';
+print '<tr class="liste_titre"><td colspan="3"><b>' . $langs->trans('ParamPauseActive') . '</b></td></tr>';
+
+print '<tr class="oddeven">';
+print '<td class="titlefield">' . $langs->trans('ParamPauseActive') . '</td>';
+print '<td>';
+print ajax_constantonoff('DOLIPOINTAGE_PAUSE_ACTIVE', [], $conf->entity, 0, 0, 1, '', 0, 1);
+print '</td>';
+print '<td class="opacitymedium">Si activé, déduit la durée de pause automatiquement.</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>' . $langs->trans('ParamPauseDuree') . '</td>';
+print '<td><input type="number" name="DOLIPOINTAGE_PAUSE_DUREE" class="flat" value="' . $pause_duree . '" min="1" max="120" style="width:80px"> min</td>';
+print '<td class="opacitymedium">Durée déduite si la déduction est activée (défaut : 45 min)</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>' . $langs->trans('ParamPauseSeuil') . '</td>';
+print '<td><input type="number" name="DOLIPOINTAGE_PAUSE_SEUIL" class="flat" value="' . $pause_seuil . '" min="60" max="720" style="width:80px"> min</td>';
+print '<td class="opacitymedium">La déduction ne s\'applique que si la durée travaillée dépasse ce seuil (défaut : 360 min = 6h)</td>';
+print '</tr>';
+print '</table>';
+
+print '<br>';
+
+// ── Alertes et responsable ────────────────────────────────────────────
+print '<table class="noborder centpercent">';
+print '<tr class="liste_titre"><td colspan="3"><b>Alertes et responsable</b></td></tr>';
+
+print '<tr class="oddeven">';
+print '<td class="titlefield">' . $langs->trans('ParamRetardDefaut') . '</td>';
+print '<td><input type="number" name="DOLIPOINTAGE_RETARD_DEFAUT" class="flat" value="' . $retard_defaut . '" min="0" max="60" style="width:80px"> min</td>';
+print '<td class="opacitymedium">Tolérance appliquée si aucun seuil individuel n\'est défini pour l\'employé</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>' . $langs->trans('ParamResponsable') . '</td>';
+print '<td>';
+print '<select name="DOLIPOINTAGE_RESPONSABLE_ID" class="flat minwidth200">';
+foreach ($list_users as $uid => $uname) {
+    print '<option value="' . $uid . '"' . ($responsable_id == $uid ? ' selected' : '') . '>'
+        . dol_escape_htmltag($uname) . '</option>';
+}
+print '</select>';
+print '</td>';
+print '<td class="opacitymedium">Utilisateur Dolibarr qui recevra les alertes de retard et d\'anomalie</td>';
+print '</tr>';
+print '</table>';
+
+print '<br>';
+
+// ── Alertes Telegram ──────────────────────────────────────────────────
+print '<table class="noborder centpercent">';
+print '<tr class="liste_titre"><td colspan="3"><b>Alertes Telegram</b></td></tr>';
+
+print '<tr class="oddeven">';
+print '<td class="titlefield">Token Bot Telegram</td>';
+print '<td>';
+print '<input type="text" name="DOLIPOINTAGE_TELEGRAM_TOKEN" class="flat" value="' . dol_escape_htmltag($telegram_token) . '" placeholder="123456789:ABCdef..." style="width:320px">';
+print '</td>';
+print '<td class="opacitymedium">Token du bot Telegram — obtenu via @BotFather</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>Chat ID Telegram</td>';
+print '<td>';
+print '<input type="text" name="DOLIPOINTAGE_TELEGRAM_CHAT_ID" class="flat" value="' . dol_escape_htmltag($telegram_chat_id) . '" placeholder="6552089458" style="width:200px">';
+print '</td>';
+print '<td class="opacitymedium">Chat ID du destinataire — obtenu via api.telegram.org/bot.../getUpdates</td>';
+print '</tr>';
+
+
+print '<tr class="oddeven">';
+print '<td>Heure vérification sorties manquantes</td>';
+print '<td><input type="time" name="DOLIPOINTAGE_HEURE_CRON" class="flat" value="' . dol_escape_htmltag($heure_cron) . '" style="width:120px"></td>';
+print '<td class="opacitymedium">Heure à laquelle le cron détecte automatiquement les sorties manquantes (défaut : 20:00)</td>';
+print '</tr>';
+print '</table>';
+
+
+
+print '<br>';
+print '<div class="center">';
+print '<input type="submit" class="button button-save" value="' . $langs->trans('Save') . '">';
+print '</div>';
+
+print '</form>';
+
+// ── Pointeuse NFC — Clé API ───────────────────────────────────────────
+$apikey = getDolGlobalString('DOLIPOINTAGE_API_KEY', '');
+if (strpos($apikey, 'dolcrypt:') === 0 && function_exists('dolDecrypt')) {
+    $apikey = dolDecrypt($apikey);
+}
+
+print '<br>';
+print '<table class="noborder centpercent">';
+print '<tr class="liste_titre"><td colspan="2"><b>Pointeuse NFC</b></td></tr>';
+
+print '<tr class="oddeven">';
+print '<td class="titlefield">Clé API de la pointeuse</td>';
+print '<td>';
+if ($apikey !== '') {
+    print '<input type="text" class="flat" readonly value="' . dol_escape_htmltag($apikey) . '" style="width:340px" onclick="this.select();">';
+} else {
+    print '<span class="error">Clé illisible sur cette instance — cliquez sur « Régénérer » ci-dessous.</span>';
+}
+print '</td></tr>';
+
+print '<tr class="oddeven">';
+print '<td>Endpoint</td>';
+print '<td class="opacitymedium">' . dol_escape_htmltag(DOL_MAIN_URL_ROOT) . '/custom/dolipointage/public/api_pointer.php</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>Régénérer la clé</td>';
+print '<td>';
+print '<form action="' . $_SERVER['PHP_SELF'] . '" method="POST" onsubmit="return confirm(\'Régénérer la clé ? Toute pointeuse déjà configurée devra recevoir la nouvelle clé.\');">';
+print '<input type="hidden" name="token" value="' . newToken() . '">';
+print '<input type="hidden" name="action" value="regen_apikey">';
+print '<input type="submit" class="button" value="Régénérer la clé">';
+print '</form>';
+print '</td></tr>';
+print '</table>';
+
+llxFooter();
+$db->close();
