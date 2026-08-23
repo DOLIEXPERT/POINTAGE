@@ -68,6 +68,18 @@ class DolipointageEvent
     /** @var string Date/heure de correction */
     public $correction_dt;
 
+    /** @var int 1 si le pointage a été supprimé (effacement logique) */
+    public $deleted;
+
+    /** @var string Date/heure de la suppression */
+    public $deleted_dt;
+
+    /** @var int Utilisateur ayant supprimé le pointage */
+    public $fk_deleted_by;
+
+    /** @var string Motif de la suppression */
+    public $deletion_note;
+
     /** @var string Date de création */
     public $date_creation;
 
@@ -77,8 +89,20 @@ class DolipointageEvent
     /** @var array Tableau des erreurs */
     public $errors = [];
 
+    /** @var string Retour du travail planifié, affiché sur sa fiche Dolibarr */
+    public $output = '';
+
+    /** @var array Cache des configurations individuelles : [fk_user] => config */
+    private $cache_config = [];
+
+    /** @var array Cache des congés validés : [fk_user] => liste de périodes */
+    private $cache_conges = [];
+
     /** @var array Cache des semaines types : [fk_user|scenario] => [jour => créneaux] */
     private $cache_planning = [];
+
+    /** @var array Cache du planning résolu : [fk_user|date] => planning du jour */
+    private $cache_planning_jour = [];
 
     // ─────────────────────────────────────────────────────────────────
     // CONSTRUCTEUR
@@ -169,6 +193,13 @@ class DolipointageEvent
 
         // ── Actions post-création ──────────────────────────────────
 
+        // Une sortie réelle rend caduque la sortie manquante éventuellement
+        // constatée pour la même section : on la marque corrigée plutôt que de
+        // laisser deux lignes contradictoires dans le relevé du salarié.
+        if ($type === 'OUT') {
+            $this->leverSortieManquante($fk_user, $section, dol_print_date($now, '%Y-%m-%d'));
+        }
+
         // Vérification du retard (uniquement sur les entrées)
         if ($type === 'IN') {
             $this->checkRetard($fk_user, $section, $now);
@@ -225,31 +256,45 @@ class DolipointageEvent
     {
         global $conf;
 
-        // Mode journée configuré (1 ou 2 sections)
-        $mode = getDolGlobalInt('DOLIPOINTAGE_MODE_JOURNEE', 1);
-
         $today = dol_print_date(dol_now(), '%Y-%m-%d');
 
-        // Tous les pointages non-corrigés du jour pour cet employé
-        $sql = "SELECT type_pointage, section"
+        // Nombre de sections attendues CE JOUR pour CET employé — déduit de son
+        // planning, et non plus d'un réglage d'atelier unique pour tout le monde.
+        $cadence = $this->getCadenceJour($fk_user, $today);
+
+        // Tous les événements non-corrigés du jour pour cet employé.
+        // Les anomalies SORTIE_MANQUANTE en font partie : une sortie manquante
+        // déjà constatée TIENT LIEU de sortie dans la séquence, sans quoi
+        // l'employé se voit proposer une entrée d'après-midi à chaque badge et
+        // ne peut plus jamais clore sa journée.
+        $sql = "SELECT type_pointage, section, anomaly_type"
             . " FROM " . MAIN_DB_PREFIX . "dolipointage_events"
             . " WHERE fk_user = " . (int) $fk_user
             . " AND entity = " . (int) $conf->entity
-            . " AND DATE(pointage_dt) = '" . $this->db->escape($today) . "'"
+            . " AND " . $this->sqlFiltreJour($today)
             . " AND corrected = 0"
+            . " AND deleted = 0"
             . " ORDER BY pointage_dt ASC";
 
         $res  = $this->db->query($sql);
         $done = [];
+        // Sorties constatées mais jamais badgées. Elles font avancer la
+        // séquence, mais ne valent pas une vraie sortie : si l'employé se
+        // présente encore, c'est qu'il n'était pas parti.
+        $fantomes = [];
         if ($res) {
             while ($obj = $this->db->fetch_object($res)) {
-                $done[] = $obj->type_pointage . '_' . $obj->section;
+                $cle    = $obj->type_pointage . '_' . $obj->section;
+                $done[] = $cle;
+                if ($obj->anomaly_type === 'SORTIE_MANQUANTE') {
+                    $fantomes[] = $cle;
+                }
             }
             $this->db->free($res);
         }
 
-        if ($mode == 1) {
-            // ── Mode 1 section ───────────────────────────────────────
+        if ($cadence['sections'] < 2) {
+            // ── Journée continue : une seule session ─────────────────
             // Séquence : IN_UNIQUE → OUT_UNIQUE → journée terminée
             if (!in_array('IN_UNIQUE', $done)) {
                 return ['type' => 'IN',  'section' => 'UNIQUE', 'label' => 'Entrée'];
@@ -257,17 +302,24 @@ class DolipointageEvent
             if (!in_array('OUT_UNIQUE', $done)) {
                 return ['type' => 'OUT', 'section' => 'UNIQUE', 'label' => 'Sortie'];
             }
+            // La seule « sortie » du jour est une anomalie ? L'employé est
+            // devant la pointeuse, donc il n'était pas parti : on lui rend sa
+            // sortie réelle plutôt que de lui répondre « journée complète ».
+            // L'anomalie sera levée à l'enregistrement.
+            if (in_array('OUT_UNIQUE', $fantomes)) {
+                return ['type' => 'OUT', 'section' => 'UNIQUE', 'label' => 'Sortie'];
+            }
+
             // Journée complète
             return ['type' => 'DONE', 'section' => 'UNIQUE', 'label' => 'Journée terminée'];
 } else {
-            // ── Mode 2 sections ──────────────────────────────────────
+            // ── Deux services : matin puis après-midi ────────────────
 
-            // Détection intelligente si aucun pointage aujourd'hui :
-            // Si heure >= heure_entree_aprem - 30min → IN Après-midi directement
+            // Aucun pointage aujourd'hui et l'heure du second créneau est
+            // proche : l'employé prend son poste l'après-midi, on ne lui
+            // réclame pas une entrée du matin qu'il ne fera jamais.
             if (empty($done)) {
-                $userConf     = $this->getUserConfig($fk_user);
-                $heure_aprem  = $userConf['heure_entree_aprem'] ?? '13:30:00';
-                $ts_aprem     = strtotime($today . ' ' . $heure_aprem);
+                $ts_aprem     = strtotime($today . ' ' . $cadence['bascule']);
                 $ts_tolerance = $ts_aprem - (30 * 60);
                 $now_ts       = dol_now();
 
@@ -284,10 +336,8 @@ class DolipointageEvent
             // MODIFICATION 2 — Si OUT_MATIN manquant ET heure >= heure_entree_aprem
             // → enregistre anomalie SORTIE_MANQUANTE et saute à IN_APREM
             if (!in_array('OUT_MATIN', $done)) {
-                $userConf    = $this->getUserConfig($fk_user);
-                $heure_aprem = $userConf['heure_entree_aprem'] ?? '13:30:00';
-                $ts_aprem    = strtotime($today . ' ' . $heure_aprem);
-                $now_ts      = dol_now();
+                $ts_aprem = strtotime($today . ' ' . $cadence['bascule']);
+                $now_ts   = dol_now();
 
                 if ($now_ts >= $ts_aprem) {
                     // Enregistre l'anomalie SORTIE_MANQUANTE pour OUT_MATIN
@@ -302,9 +352,296 @@ class DolipointageEvent
             if (!in_array('OUT_APREM', $done)) {
                 return ['type' => 'OUT', 'section' => 'APREM', 'label' => 'Sortie — Après-midi'];
             }
+            // Même principe que pour la journée continue, sur la dernière
+            // section : une sortie d'après-midi seulement constatée ne ferme
+            // pas la journée à quelqu'un qui se présente pour la clore.
+            if (in_array('OUT_APREM', $fantomes)) {
+                return ['type' => 'OUT', 'section' => 'APREM', 'label' => 'Sortie — Après-midi'];
+            }
+
             // Journée complète
             return ['type' => 'DONE', 'section' => 'APREM', 'label' => 'Journée terminée'];
         }
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // SUPPRESSION LOGIQUE
+    // ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Supprime un pointage — logiquement, jamais physiquement.
+     *
+     * La ligne reste en base avec l'auteur, la date et le motif de la
+     * suppression, et continue d'apparaître barrée dans la liste. Un pointage
+     * est une donnée à valeur probante : ce qui a été enregistré doit rester
+     * consultable, y compris lorsqu'on décide qu'il ne compte pas.
+     *
+     * Toutes les lectures du moteur (séquence de badgeage, calcul des heures,
+     * contrôle des sorties manquantes) ignorent les pointages supprimés.
+     *
+     * @param  int    $id_event ID du pointage
+     * @param  string $motif    Motif, obligatoire
+     * @param  int    $user_id  Auteur de la suppression
+     * @return int              1 si OK, -1 sinon ($this->error renseigné)
+     */
+    public function supprimer($id_event, $motif, $user_id)
+    {
+        global $conf;
+
+        $motif = trim((string) $motif);
+        if ($motif === '') {
+            $this->error = 'Le motif de suppression est obligatoire.';
+            return -1;
+        }
+        if ((int) $id_event <= 0) {
+            $this->error = 'Pointage introuvable.';
+            return -1;
+        }
+
+        $res = $this->db->query("SELECT deleted FROM " . MAIN_DB_PREFIX . "dolipointage_events"
+            . " WHERE rowid = " . (int) $id_event
+            . " AND entity = " . (int) $conf->entity . " LIMIT 1");
+        if (!$res || $this->db->num_rows($res) === 0) {
+            $this->error = 'Pointage introuvable.';
+            return -1;
+        }
+        $obj = $this->db->fetch_object($res);
+        $this->db->free($res);
+
+        if ((int) $obj->deleted === 1) {
+            $this->error = 'Ce pointage est déjà supprimé.';
+            return -1;
+        }
+
+        $sql = "UPDATE " . MAIN_DB_PREFIX . "dolipointage_events"
+            . " SET deleted = 1,"
+            . " deleted_dt = '" . $this->db->idate(dol_now()) . "',"
+            . " fk_deleted_by = " . (int) $user_id . ","
+            . " deletion_note = '" . $this->db->escape(dol_trunc($motif, 500, 'right', 'UTF-8', 1)) . "'"
+            . " WHERE rowid = " . (int) $id_event
+            . " AND entity = " . (int) $conf->entity;
+
+        if (!$this->db->query($sql)) {
+            $this->error = $this->db->lasterror();
+            return -1;
+        }
+
+        return 1;
+    }
+
+    /**
+     * Annule la suppression d'un pointage.
+     *
+     * Les traces de la suppression sont effacées : c'est l'annulation d'une
+     * erreur, pas un événement à conserver.
+     *
+     * @param  int $id_event ID du pointage
+     * @param  int $user_id  Auteur de la restauration (non stocké)
+     * @return int           1 si OK, -1 sinon ($this->error renseigné)
+     */
+    public function restaurer($id_event, $user_id = 0)
+    {
+        global $conf;
+
+        if ((int) $id_event <= 0) {
+            $this->error = 'Pointage introuvable.';
+            return -1;
+        }
+
+        $sql = "UPDATE " . MAIN_DB_PREFIX . "dolipointage_events"
+            . " SET deleted = 0, deleted_dt = NULL, fk_deleted_by = NULL, deletion_note = NULL"
+            . " WHERE rowid = " . (int) $id_event
+            . " AND entity = " . (int) $conf->entity
+            . " AND deleted = 1";
+
+        if (!$this->db->query($sql)) {
+            $this->error = $this->db->lasterror();
+            return -1;
+        }
+
+        return 1;
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // CONGÉS ET ABSENCES JUSTIFIÉES
+    // ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Type de congé couvrant une date, ou null.
+     *
+     * Jusqu'ici seule la vue hebdomadaire consultait cette table : le
+     * récapitulatif mensuel et le tableau de bord voyaient une journée
+     * planifiée sans pointage et concluaient à une absence injustifiée. Une
+     * semaine de congés payés apparaissait donc en six absences sur le document
+     * que le salarié signe.
+     *
+     * Les congés d'un employé se comptent en dizaines de lignes au plus : on
+     * les charge tous d'un coup, une seule fois, plutôt qu'une requête par jour
+     * de calendrier.
+     *
+     * @param  int    $fk_user ID utilisateur
+     * @param  string $date    Date 'Y-m-d'
+     * @return string|null     'CP', 'RTT', 'MALADIE'… ou null
+     */
+    public function getCongeJour($fk_user, $date)
+    {
+        global $conf;
+
+        $cle = (int) $fk_user;
+        if (!isset($this->cache_conges[$cle])) {
+            $this->cache_conges[$cle] = [];
+
+            $sql = "SELECT date_debut, date_fin, type_conge"
+                . " FROM " . MAIN_DB_PREFIX . "dolipointage_conges"
+                . " WHERE fk_user = " . $cle
+                . " AND entity = " . (int) $conf->entity
+                . " AND statut = 'valide'"
+                . " ORDER BY date_debut ASC";
+
+            $res = $this->db->query($sql);
+            if ($res) {
+                while ($obj = $this->db->fetch_object($res)) {
+                    $this->cache_conges[$cle][] = [
+                        'debut' => substr((string) $obj->date_debut, 0, 10),
+                        'fin'   => substr((string) $obj->date_fin, 0, 10),
+                        'type'  => $obj->type_conge,
+                    ];
+                }
+                $this->db->free($res);
+            }
+        }
+
+        foreach ($this->cache_conges[$cle] as $c) {
+            if ($date >= $c['debut'] && $date <= $c['fin']) {
+                return $c['type'];
+            }
+        }
+
+        return null;
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // CADENCE DE BADGEAGE
+    // ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Combien de sessions l'employé doit-il pointer ce jour-là, et à quelle
+     * heure bascule-t-on sur la seconde.
+     *
+     * Le nombre de badgeages n'est plus un réglage d'atelier appliqué à tout le
+     * monde : il découle du planning de l'employé pour ce jour. Un salarié en
+     * journée continue pointe deux fois, son collègue en deux services quatre
+     * fois, sur la même instance et le même jour.
+     *
+     * Trois cas, dans cet ordre :
+     *   - jour planifié      → la forme du jour fait foi (1 ou 2 créneaux) ;
+     *   - jour non planifié  → forme habituelle de sa semaine (voir
+     *                          getCadenceHabituelle) : un samedi de rattrapage
+     *                          se pointe comme les autres jours de l'intéressé ;
+     *   - aucun planning     → réglage global DOLIPOINTAGE_MODE_JOURNEE, qui
+     *                          reste le défaut des employés non encore saisis.
+     *
+     * @param  int    $fk_user ID utilisateur
+     * @param  string $date    Date 'Y-m-d'
+     * @return array           ['sections' => 1|2, 'bascule' => 'HH:MM'|null,
+     *                          'source' => 'planning'|'habitude'|'global']
+     */
+    public function getCadenceJour($fk_user, $date)
+    {
+        $planning = $this->getPlanningJour($fk_user, $date);
+
+        // Aucun planning saisi pour cet employé : comportement d'origine, à
+        // l'identique. C'est ce qui garantit que les employés non encore
+        // paramétrés ne changent pas de comportement du jour au lendemain.
+        if ($planning['source'] !== 'planning') {
+            $conf_emp = $this->getUserConfig($fk_user);
+
+            return [
+                'sections' => max(1, min(2, getDolGlobalInt('DOLIPOINTAGE_MODE_JOURNEE', 1))),
+                'bascule'  => $this->heureReprise($conf_emp),
+                'source'   => 'global',
+            ];
+        }
+
+        // Jour planifié : un créneau = journée continue, deux = deux services.
+        if (!empty($planning['creneaux'])) {
+            $nb = min(2, count($planning['creneaux']));
+
+            return [
+                'sections' => $nb,
+                'bascule'  => ($nb === 2) ? $planning['creneaux'][1]['debut'] : null,
+                'source'   => 'planning',
+            ];
+        }
+
+        // Jour de repos, mais l'employé badge quand même.
+        return $this->getCadenceHabituelle($fk_user, $planning['scenario']);
+    }
+
+    /**
+     * Heure de reprise de l'après-midi issue de la configuration individuelle.
+     *
+     * Colonne OBSOLÈTE et nullable : sans ce garde-fou, une valeur NULL
+     * donnerait une bascule à minuit, et tout badge de la journée serait pris
+     * pour une entrée d'après-midi.
+     *
+     * @param  array  $conf_emp Retour de getUserConfig()
+     * @return string           'HH:MM'
+     */
+    private function heureReprise($conf_emp)
+    {
+        $h = substr((string) ($conf_emp['heure_entree_aprem'] ?? ''), 0, 5);
+
+        return ($h === '') ? '13:30' : $h;
+    }
+
+    /**
+     * Forme habituelle de la semaine d'un employé, pour un jour que son
+     * planning ne prévoit pas.
+     *
+     * En cas d'égalité entre journées continues et journées en deux services,
+     * on retient DEUX sections : ce choix n'est jamais bloquant. L'inverse le
+     * serait — un employé habitué à deux services verrait son troisième badge
+     * refusé d'un « journée terminée ». Retenir deux sections pour quelqu'un
+     * qui n'en pointe qu'une ne coûte qu'un libellé « Matin » sur son écran ;
+     * ses heures, elles, restent justes, getJourneeCalcul() sommant les
+     * sessions réellement enregistrées quelle que soit leur section.
+     *
+     * @param  int    $fk_user  ID utilisateur
+     * @param  string $scenario Scénario applicable ('NORMAL' | 'DEGRADE')
+     * @return array            Même structure que getCadenceJour()
+     */
+    private function getCadenceHabituelle($fk_user, $scenario)
+    {
+        $sem    = $this->getPlanningSemaine($fk_user, $scenario);
+        $freq   = [1 => 0, 2 => 0];
+        $debuts = [];
+
+        foreach ($sem as $creneaux) {
+            if (empty($creneaux)) {
+                continue;
+            }
+            $nb = min(2, count($creneaux));
+            $freq[$nb]++;
+            if ($nb === 2) {
+                $h = $creneaux[1]['debut'];
+                $debuts[$h] = isset($debuts[$h]) ? $debuts[$h] + 1 : 1;
+            }
+        }
+
+        $sections = ($freq[2] > 0 && $freq[2] >= $freq[1]) ? 2 : 1;
+        $bascule  = null;
+
+        if ($sections === 2) {
+            if (!empty($debuts)) {
+                arsort($debuts);          // heure de reprise la plus fréquente
+                $bascule = key($debuts);
+            } else {
+                $bascule = $this->heureReprise($this->getUserConfig($fk_user));
+            }
+        }
+
+        return ['sections' => $sections, 'bascule' => $bascule, 'source' => 'habitude'];
     }
 
     // ─────────────────────────────────────────────────────────────────
@@ -312,8 +649,85 @@ class DolipointageEvent
     // ─────────────────────────────────────────────────────────────────
 
     /**
+     * Heure à laquelle l'employé était attendu ce jour-là, pour cette section.
+     *
+     * Le planning fait foi ; l'ancienne configuration individuelle
+     * (heure_entree_matin / _aprem) ne sert plus que de repli pour les employés
+     * dont le planning n'est pas encore saisi.
+     *
+     * Retourne null quand le jour n'est pas planifié : on ne peut pas être en
+     * retard sur un horaire qui n'existe pas. Un samedi de rattrapage ne
+     * déclenche donc aucune alerte, quelle que soit l'heure d'arrivée.
+     *
+     * @param  int    $fk_user  ID utilisateur
+     * @param  string $section  'UNIQUE', 'MATIN' ou 'APREM'
+     * @param  string $date     Date 'Y-m-d'
+     * @param  array  $conf_emp Retour de getUserConfig()
+     * @return string|null      'HH:MM', ou null si rien n'était attendu
+     */
+    private function heureAttendue($fk_user, $section, $date, $conf_emp)
+    {
+        $planning = $this->getPlanningJour($fk_user, $date);
+
+        if ($planning['source'] === 'planning') {
+            if (empty($planning['creneaux'])) {
+                return null;
+            }
+            // L'après-midi vise le second créneau quand il existe ; toute autre
+            // section vise le premier. Une section APREM sur une journée à un
+            // seul créneau retombe ainsi sur ce créneau plutôt que sur 13h30.
+            $index = ($section === 'APREM' && isset($planning['creneaux'][1])) ? 1 : 0;
+
+            return $planning['creneaux'][$index]['debut'];
+        }
+
+        if ($section === 'APREM') {
+            return $this->heureReprise($conf_emp);
+        }
+
+        $h = substr((string) ($conf_emp['heure_entree_matin'] ?? ''), 0, 5);
+
+        return ($h === '') ? '08:00' : $h;
+    }
+
+    /**
+     * Écart entre l'heure d'une ENTRÉE et l'heure attendue au planning.
+     *
+     * Sert à l'affichage : le calcul des heures, lui, part de l'heure réelle du
+     * badge. Un salarié qui arrive vingt minutes en avance voit ces vingt
+     * minutes comptées comme travaillées — l'écart les rend visibles, il ne les
+     * retire pas.
+     *
+     * @param  int    $fk_user      ID utilisateur
+     * @param  string $section      'UNIQUE', 'MATIN' ou 'APREM'
+     * @param  int    $ts_pointage  Timestamp du pointage
+     * @return int|null             Minutes : négatif = en avance, positif = en
+     *                              retard, 0 = à l'heure. null si rien n'était
+     *                              attendu (jour non planifié, ou pas d'heure).
+     */
+    public function ecartEntree($fk_user, $section, $ts_pointage)
+    {
+        if (empty($ts_pointage)) {
+            return null;
+        }
+
+        $date    = dol_print_date($ts_pointage, '%Y-%m-%d');
+        $attendu = $this->heureAttendue($fk_user, $section, $date, $this->getUserConfig($fk_user));
+        if ($attendu === null) {
+            return null;
+        }
+
+        $ts_attendu = strtotime($date . ' ' . $attendu);
+        if (!$ts_attendu) {
+            return null;
+        }
+
+        return (int) round(($ts_pointage - $ts_attendu) / 60);
+    }
+
+    /**
      * Vérifie si un pointage ENTRÉE est en retard et envoie une alerte si besoin.
-     * Compare l'heure réelle à l'horaire théorique de l'employé pour la section.
+     * Compare l'heure réelle au créneau du planning de l'employé pour ce jour.
      *
      * @param  int    $fk_user  ID utilisateur
      * @param  string $section  'UNIQUE', 'MATIN' ou 'APREM'
@@ -332,19 +746,27 @@ class DolipointageEvent
             return false;
         }
 
-        // Heure théorique et seuil selon la section
-        if ($section === 'MATIN' || $section === 'UNIQUE') {
-            $heure_theorique = $userConf['heure_entree_matin'] ?? '08:00:00';
-            $seuil_minutes   = (int) ($userConf['seuil_retard_matin'] ?? getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10));
-        } else {
-            $heure_theorique = $userConf['heure_entree_aprem'] ?? '13:30:00';
-            $seuil_minutes   = (int) ($userConf['seuil_retard_aprem'] ?? getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10));
+        // Heure attendue ce jour-là, lue sur le planning de l'employé.
+        // Auparavant cette comparaison se faisait contre heure_entree_matin,
+        // c'est-à-dire 08:00 par défaut : un salarié attendu à 12:00 était
+        // déclaré en retard de trois heures en arrivant à 11:14, en avance.
+        $today   = dol_print_date($now, '%Y-%m-%d');
+        $attendu = $this->heureAttendue($fk_user, $section, $today, $userConf);
+
+        if ($attendu === null) {
+            return false;
         }
 
-        // Timestamp de l'heure théorique aujourd'hui
-        $today         = dol_print_date($now, '%Y-%m-%d');
-        $ts_theorique  = strtotime($today . ' ' . $heure_theorique);
-        $ts_limite     = $ts_theorique + ($seuil_minutes * 60);
+        // Le seuil reste celui de la configuration individuelle : c'est la
+        // valeur que l'écran « Paramètres employés » écrit réellement
+        // (seuil_retard_matin / seuil_retard_aprem). La colonne seuil_retard,
+        // prévue pour les remplacer, n'est alimentée par aucun écran à ce jour.
+        $seuil_minutes = ($section === 'APREM')
+            ? (int) ($userConf['seuil_retard_aprem'] ?? getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10))
+            : (int) ($userConf['seuil_retard_matin'] ?? getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10));
+
+        $ts_theorique = strtotime($today . ' ' . $attendu);
+        $ts_limite    = $ts_theorique + ($seuil_minutes * 60);
 
         if ($now > $ts_limite) {
             // Calcul du retard en minutes
@@ -429,7 +851,8 @@ class DolipointageEvent
 
         $sql = "SELECT rowid, entity, fk_user, pointage_dt, type_pointage, section,"
             . " ip_address, user_agent, is_anomaly, anomaly_type,"
-            . " corrected, fk_corrected_by, correction_note, correction_dt, date_creation"
+            . " corrected, fk_corrected_by, correction_note, correction_dt,"
+            . " deleted, deleted_dt, fk_deleted_by, deletion_note, date_creation"
             . " FROM " . MAIN_DB_PREFIX . "dolipointage_events"
             . " WHERE rowid = " . (int) $id
             . " AND entity = " . (int) $conf->entity;
@@ -461,6 +884,10 @@ class DolipointageEvent
         $this->fk_corrected_by = (int) $obj->fk_corrected_by;
         $this->correction_note = $obj->correction_note;
         $this->correction_dt   = $obj->correction_dt;
+        $this->deleted         = (int) $obj->deleted;
+        $this->deleted_dt      = $obj->deleted_dt;
+        $this->fk_deleted_by   = (int) $obj->fk_deleted_by;
+        $this->deletion_note   = $obj->deletion_note;
         $this->date_creation   = $obj->date_creation;
 
         return 1;
@@ -492,6 +919,15 @@ class DolipointageEvent
 
         // Chargement de l'événement original
         if ($this->fetch($id_event) < 0) {
+            return -1;
+        }
+
+        // Un pointage supprimé n'est plus corrigeable : il faut d'abord le
+        // restaurer. Sans ce garde-fou, la correction créerait un nouvel
+        // événement bien vivant à partir d'une ligne que l'écran affiche
+        // comme effacée.
+        if (!empty($this->deleted)) {
+            $this->error = 'Ce pointage est supprimé. Restaurez-le avant de le corriger.';
             return -1;
         }
 
@@ -578,6 +1014,8 @@ class DolipointageEvent
         $nb_absences       = 0;
         $nb_heures_sup     = 0;
         $nb_jours_planifies = 0;
+        $nb_conges         = 0;
+        $minutes_conges    = 0;
 
         for ($d = 1; $d <= $nb_jours; $d++) {
             $date  = sprintf('%04d-%02d-%02d', $year, $month, $d);
@@ -599,6 +1037,11 @@ class DolipointageEvent
                 $statut = $calc['planifie'] ? 'futur' : 'repos';
             } elseif ($calc['travaille'] > 0) {
                 $statut = $calc['retard'] ? 'retard' : ($calc['complet'] ? 'present' : 'partiel');
+            } elseif (!empty($calc['conge']) && $calc['planifie']) {
+                // Un jour de repos couvert par la période de congés reste un
+                // jour de repos : poser « Congé » sur un samedi non travaillé
+                // laisserait croire qu'un jour de solde a été consommé.
+                $statut = 'conge';
             } elseif ($calc['absence']) {
                 $statut = 'absent';
             } elseif ($calc['planifie']) {
@@ -606,9 +1049,20 @@ class DolipointageEvent
             }
 
             if (!$futur) {
+                // Un jour de congé effectivement pris sort du théorique : le
+                // salarié n'avait pas à faire ces heures, les lui compter en
+                // déficit rendrait le solde du mois illisible. S'il a pointé
+                // malgré tout, la journée redevient une journée travaillée.
+                $est_conge = (!empty($calc['conge']) && $calc['travaille'] == 0);
+
                 if ($calc['planifie']) {
-                    $nb_jours_planifies++;
-                    $total_theorique += $calc['theorique'];
+                    if ($est_conge) {
+                        $nb_conges++;
+                        $minutes_conges += $calc['theorique'];
+                    } else {
+                        $nb_jours_planifies++;
+                        $total_theorique += $calc['theorique'];
+                    }
                 }
                 if ($statut === 'absent')  { $nb_absences++; }
                 if ($calc['retard'])       { $nb_retards++; }
@@ -630,8 +1084,10 @@ class DolipointageEvent
                 'complet'    => $calc['complet'],
                 'retard'     => $calc['retard'],
                 'heures_sup' => $calc['heures_sup'],
+                'ecart_jour' => $calc['ecart_jour'],
                 'scenario'   => $calc['scenario'],
                 'source'     => $calc['source'],
+                'conge'      => $calc['conge'],
             ];
         }
 
@@ -643,6 +1099,8 @@ class DolipointageEvent
             'nb_retards'         => $nb_retards,
             'nb_absences'        => $nb_absences,
             'nb_heures_sup'      => $nb_heures_sup,
+            'nb_conges'          => $nb_conges,
+            'minutes_conges'     => $minutes_conges,
         ];
     }
 
@@ -712,6 +1170,14 @@ class DolipointageEvent
      */
     public function getPlanningJour($fk_user, $date)
     {
+        // Cache par employé et par date : la liste des pointages sur un mois ou
+        // une année appelle cette méthode une fois par ligne affichée, et
+        // chaque appel interroge la table des scénarios.
+        $cle_jour = (int) $fk_user . '|' . $date;
+        if (isset($this->cache_planning_jour[$cle_jour])) {
+            return $this->cache_planning_jour[$cle_jour];
+        }
+
         $scenario = function_exists('dolipointage_scenario_actif')
             ? dolipointage_scenario_actif($this->db, $fk_user, $date)
             : 'NORMAL';
@@ -729,7 +1195,7 @@ class DolipointageEvent
         // Aucun planning du tout : ancien comportement, le temps que tous les
         // employés soient saisis. Sans ce repli, ils deviendraient tous absents.
         if (empty($sem)) {
-            return $this->getPlanningJourRepli($fk_user, $date);
+            return $this->cache_planning_jour[$cle_jour] = $this->getPlanningJourRepli($fk_user, $date);
         }
 
         $jour     = (int) date('N', strtotime($date));
@@ -740,7 +1206,7 @@ class DolipointageEvent
             $minutes += dolipointage_creneau_minutes($c['debut'], $c['fin']);
         }
 
-        return [
+        return $this->cache_planning_jour[$cle_jour] = [
             'planifie'    => !empty($creneaux),
             'scenario'    => $replie ? 'NORMAL' : $scenario,
             'creneaux'    => $creneaux,
@@ -795,6 +1261,7 @@ class DolipointageEvent
             . " AND entity = " . (int) $conf->entity
             . " AND DATE(pointage_dt) = '" . $this->db->escape($date) . "'"
             . " AND corrected = 0"
+            . " AND deleted = 0"
             . " ORDER BY pointage_dt ASC";
 
         $res = $this->db->query($sql);
@@ -824,6 +1291,7 @@ class DolipointageEvent
     public function getJourneeCalcul($fk_user, $date, $events_jour = null)
     {
         $planning = $this->getPlanningJour($fk_user, $date);
+        $conge    = $this->getCongeJour($fk_user, $date);
 
         if ($events_jour === null) {
             $events_jour = $this->getEventsJour($fk_user, $date);
@@ -863,6 +1331,22 @@ class DolipointageEvent
             $tb = ($b['IN'] === null) ? PHP_INT_MAX : $b['IN'];
             return ($ta < $tb) ? -1 : (($ta > $tb) ? 1 : 0);
         });
+
+        // Chaque session porte son écart à l'horaire prévu et son propre verdict
+        // de retard. Sans cela, l'écran ne peut que colorer la journée entière
+        // en rouge, sans dire laquelle des deux sessions est en cause : une
+        // entrée à l'heure le matin passait pour fautive à cause d'une reprise
+        // tardive l'après-midi.
+        $conf_emp = $this->getUserConfig($fk_user);
+        foreach ($paires as $sec => $infos) {
+            $ecart = ($infos['IN'] !== null) ? $this->ecartEntree($fk_user, $sec, $infos['IN']) : null;
+            $seuil = ($sec === 'APREM')
+                ? (int) ($conf_emp['seuil_retard_aprem'] ?? getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10))
+                : (int) ($conf_emp['seuil_retard_matin'] ?? getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10));
+
+            $paires[$sec]['ECART_IN'] = $ecart;
+            $paires[$sec]['RETARD']   = ($ecart !== null && $ecart > $seuil);
+        }
 
         $travaille = 0;
         $sections  = [];
@@ -906,9 +1390,19 @@ class DolipointageEvent
             'paires'     => $paires,
             // Une absence est une journée PLANIFIÉE sans aucun pointage.
             // Un jour non planifié n'est ni travaillé ni absent.
-            'absence'    => ($planning['planifie'] && empty($events_jour)),
+            // Un jour couvert par un congé validé n'est PAS une absence : le
+            // salarié était autorisé à ne pas venir.
+            'conge'      => $conge,
+            'absence'    => ($planning['planifie'] && empty($events_jour) && $conge === null),
             'complet'    => ($travaille > 0 && $ouvertes === 0),
             'heures_sup' => max(0, $travaille - (int) $planning['minutes']),
+            // Écart SIGNÉ à l'horaire prévu : positif au-delà, négatif en deçà.
+            // heures_sup ne retient que les dépassements ; un document qui ne
+            // montre que ce que le salarié a donné, jamais ce qui manque,
+            // n'est pas un décompte, c'est un argumentaire.
+            'ecart_jour' => ($planning['planifie'] && $travaille > 0)
+                ? $travaille - (int) $planning['minutes']
+                : 0,
             'retard'     => $retard,
         ];
     }
@@ -928,6 +1422,14 @@ class DolipointageEvent
     {
         global $conf;
 
+        // Mise en cache : l'écran de liste demande la configuration une fois par
+        // ligne affichée. Sans cache, vingt pointages = vingt requêtes pour la
+        // même réponse.
+        $cle = (int) $fk_user;
+        if (isset($this->cache_config[$cle])) {
+            return $this->cache_config[$cle];
+        }
+
         $sql = "SELECT heure_entree_matin, heure_entree_aprem,"
             . " seuil_retard_matin, seuil_retard_aprem,"
             . " duree_journee, alerte_retard"
@@ -940,7 +1442,7 @@ class DolipointageEvent
         if ($res && $this->db->num_rows($res) > 0) {
             $obj = $this->db->fetch_object($res);
             $this->db->free($res);
-            return [
+            return $this->cache_config[$cle] = [
                 'heure_entree_matin' => $obj->heure_entree_matin,
                 'heure_entree_aprem' => $obj->heure_entree_aprem,
                 'seuil_retard_matin' => (int) $obj->seuil_retard_matin,
@@ -954,7 +1456,7 @@ class DolipointageEvent
         }
 
         // Valeurs par défaut globales
-        return [
+        return $this->cache_config[$cle] = [
             'heure_entree_matin' => '08:00:00',
             'heure_entree_aprem' => '13:30:00',
             'seuil_retard_matin' => getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10),
@@ -1046,32 +1548,73 @@ class DolipointageEvent
     }
 
     /**
+     * Fragment SQL « événements rattachés à la journée $date ».
+     *
+     * Les anomalies SORTIE_MANQUANTE sont enregistrées SANS horodatage
+     * (pointage_dt = NULL) : il n'y a pas d'heure de sortie à inventer, et une
+     * heure inventée serait appariée à l'entrée par getJourneeCalcul(), donc
+     * comptée en heures travaillées.
+     *
+     * Or DATE(NULL) vaut NULL, et « NULL = '2026-08-23' » n'est pas vrai : un
+     * filtre portant sur le seul pointage_dt rend ces lignes invisibles à la
+     * requête chargée de les retrouver. C'est ce qui faisait recréer
+     * l'anomalie — et repartir une alerte — à CHAQUE badge, et bloquait
+     * getNextExpected() sur « Entrée — Après-midi » jusqu'à la fin du jour.
+     *
+     * Le rattachement de secours passe par date_creation. Il tient tant que
+     * l'anomalie est créée le jour même : c'est le cas des deux appelants
+     * (getNextExpected et le contrôle du soir). Le jour où il faudra créer une
+     * anomalie pour une date passée, ajouter une colonne `jour DATE NOT NULL`
+     * alimentée à l'insertion — elle réglerait au passage le parcours complet
+     * de table imposé par DATE(pointage_dt), qui rend l'index inutilisable.
+     *
+     * @param  string $date   Date 'Y-m-d'
+     * @param  string $prefix Alias de table suivi du point ('e.'), ou ''
+     * @return string         Fragment SQL, déjà parenthésé
+     */
+    private function sqlFiltreJour($date, $prefix = '')
+    {
+        $d = $this->db->escape($date);
+
+        return "(DATE(" . $prefix . "pointage_dt) = '" . $d . "'"
+            . " OR (" . $prefix . "pointage_dt IS NULL"
+            . " AND DATE(" . $prefix . "date_creation) = '" . $d . "'))";
+    }
+
+    /**
      * Crée une anomalie SORTIE_MANQUANTE en base pour une section donnée.
-     * Appelée quand getNextExpected() saute une section dont la sortie manque.
+     * Appelée quand getNextExpected() saute une section dont la sortie manque,
+     * et par le contrôle du soir checkAllSortiesManquantes().
      *
      * @param  int    $fk_user  ID utilisateur
-     * @param  string $section  Section concernée ('MATIN' ou 'UNIQUE')
+     * @param  string $section  Section concernée ('MATIN', 'APREM' ou 'UNIQUE')
      * @param  string $date     Date 'Y-m-d'
-     * @return void
+     * @return bool             true si l'anomalie vient d'être créée,
+     *                          false si elle existait déjà
      */
     public function createSortieManquante($fk_user, $section, $date)
     {
         global $conf;
 
-        // Vérifier qu'une anomalie SORTIE_MANQUANTE n'existe pas déjà pour ce jour/section
+        // Vérifier qu'une anomalie SORTIE_MANQUANTE n'existe pas déjà pour ce
+        // jour/section. Le filtre passe par sqlFiltreJour() : la ligne
+        // recherchée n'a JAMAIS d'horodatage, un test sur le seul pointage_dt
+        // ne la trouverait donc jamais et l'anomalie serait recréée à chaque
+        // appel, avec une alerte au responsable à chaque fois.
         $sql_check = "SELECT COUNT(*) as nb FROM " . MAIN_DB_PREFIX . "dolipointage_events"
             . " WHERE fk_user = " . (int) $fk_user
             . " AND entity = " . (int) $conf->entity
             . " AND section = '" . $this->db->escape($section) . "'"
-            . " AND DATE(pointage_dt) = '" . $this->db->escape($date) . "'"
+            . " AND " . $this->sqlFiltreJour($date)
             . " AND anomaly_type = 'SORTIE_MANQUANTE'"
-            . " AND corrected = 0";
+            . " AND corrected = 0"
+            . " AND deleted = 0";
 
         $res = $this->db->query($sql_check);
         if ($res) {
             $obj = $this->db->fetch_object($res);
             $this->db->free($res);
-            if ((int) $obj->nb > 0) return; // Déjà enregistrée
+            if ((int) $obj->nb > 0) return false; // Déjà enregistrée
         }
 
         // Enregistrement de l'anomalie
@@ -1092,10 +1635,16 @@ class DolipointageEvent
             . "'" . $this->db->idate($now) . "'"
             . ")";
 
-        $this->db->query($sql);
+        if (!$this->db->query($sql)) {
+            $this->error = $this->db->lasterror();
+            return false;
+        }
 
-        // Alerte interne Dolibarr
+        // Alerte interne Dolibarr — uniquement sur une anomalie réellement
+        // créée, jamais sur une anomalie déjà connue.
         $this->sendAnomalyAlert($fk_user, 'OUT', $section, 'SORTIE_MANQUANTE', $now);
+
+        return true;
     }
 
     /**
@@ -1138,7 +1687,298 @@ class DolipointageEvent
     }
 
     // ─────────────────────────────────────────────────────────────────
-    // VÉRIFICATION AUTOMATIQUE DES SORTIES MANQUANTES (CRON)
+    // TRAVAIL PLANIFIÉ — CONTRÔLE DE FIN DE JOURNÉE
+    // ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Point d'entrée du travail planifié Dolibarr.
+     *
+     * Enchaîne le contrôle des sorties manquantes et l'envoi de l'alerte au
+     * chef d'atelier. Remplace l'automate externe qui interrogeait
+     * api_manquants.php : le calcul, l'enregistrement des anomalies et
+     * l'expédition du message vivent désormais au même endroit, et le jeton
+     * Telegram ne sort plus du serveur.
+     *
+     * Convention Dolibarr pour les crons : retourne 0 si tout va bien, un
+     * entier positif sinon, et renseigne $this->output (colonne « Dernier
+     * retour » de la fiche du travail) ainsi que $this->error.
+     *
+     * @return int 0 si OK, >0 si erreur
+     */
+    public function cronControleSoir()
+    {
+        global $conf;
+
+        $this->output = '';
+        $this->error  = '';
+
+        $jour = date('Y-m-d');
+        $nb   = $this->checkAllSortiesManquantes();
+
+        if ($nb < 0) {
+            $this->error  = 'Contrôle des sorties manquantes en échec : ' . $this->error;
+            $this->output = $this->error;
+            return 1;
+        }
+
+        // Toutes les anomalies du jour, y compris celles déjà constatées par la
+        // pointeuse en cours de journée : l'alerte doit refléter l'état réel du
+        // soir, pas les seules lignes créées à l'instant.
+        $manquants = $this->listerSortiesManquantes($jour);
+
+        if (empty($manquants)) {
+            $this->output = 'Aucune sortie manquante le ' . dol_print_date(dol_now(), 'day')
+                . ' — aucune alerte envoyée.';
+            return 0;
+        }
+
+        $libelles = ['UNIQUE' => 'journée', 'MATIN' => 'matin', 'APREM' => 'après-midi'];
+        $societe  = getDolGlobalString('MAIN_INFO_SOCIETE_NOM', 'Atelier');
+
+        $lignes = [];
+        foreach ($manquants as $m) {
+            $nom = trim($m['nom']) ?: ('Employé #' . $m['fk_user']);
+            $lignes[] = '• ' . $nom . ' — ' . ($libelles[$m['section']] ?? $m['section']);
+        }
+
+        $message = '[' . $societe . '] Sorties manquantes du ' . dol_print_date(dol_now(), 'day') . "\n"
+            . implode("\n", $lignes) . "\n"
+            . count($lignes) . ' pointage' . (count($lignes) > 1 ? 's' : '') . ' à régulariser.';
+
+        // Deux canaux, dans cet ordre de priorité : l'e-mail, qui ne demande
+        // aucune configuration supplémentaire puisque Dolibarr sait déjà
+        // envoyer, et Telegram, qui apporte la notification immédiate sur le
+        // téléphone quand il est configuré. Le contrôle ne dépend plus d'un
+        // canal unique : si l'un tombe, l'autre passe.
+        $sujet = '[' . $societe . '] Sorties manquantes du ' . dol_print_date(dol_now(), 'day');
+        $mail  = $this->envoyerEmail($sujet, $message);
+        $tg    = $this->envoyerTelegram($message);
+
+        $resume  = count($lignes) . ' sortie(s) manquante(s), dont ' . (int) $nb . ' constatée(s) par ce contrôle. ';
+        $canaux  = [];
+        $canaux[] = ($mail === true)
+            ? 'e-mail envoyé à ' . ($this->adresseAlerte() ?: '?')
+            : ('e-mail NON envoyé (' . $mail . ')');
+        $canaux[] = ($tg   === true) ? 'Telegram envoyé' : ('Telegram non envoyé (' . $tg . ')');
+
+        $this->output = $resume . implode(' — ', $canaux) . '.';
+
+        // Tant qu'un canal a fonctionné, la mission est remplie : inutile
+        // d'afficher le travail en erreur tous les soirs parce que Telegram
+        // n'est pas encore configuré.
+        if ($mail === true || $tg === true) {
+            return 0;
+        }
+
+        $this->error = $this->output;
+
+        return 1;
+    }
+
+    /**
+     * Lève l'anomalie de sortie manquante d'une section, la vraie sortie ayant
+     * fini par être badgée.
+     *
+     * L'anomalie n'est pas supprimée mais marquée corrigée : elle cesse de
+     * compter dans les alertes et les compteurs, tout en gardant la trace de ce
+     * qui s'est passé ce jour-là.
+     *
+     * @param  int    $fk_user ID utilisateur
+     * @param  string $section Section concernée
+     * @param  string $jour    Date 'Y-m-d'
+     * @return int             Nombre d'anomalies levées
+     */
+    public function leverSortieManquante($fk_user, $section, $jour)
+    {
+        global $conf;
+
+        $sql = "UPDATE " . MAIN_DB_PREFIX . "dolipointage_events"
+            . " SET corrected = 1,"
+            . " correction_note = 'Sortie finalement badgée le " . $this->db->escape($jour) . "',"
+            . " correction_dt = '" . $this->db->idate(dol_now()) . "'"
+            . " WHERE fk_user = " . (int) $fk_user
+            . " AND entity = " . (int) $conf->entity
+            . " AND section = '" . $this->db->escape($section) . "'"
+            . " AND anomaly_type = 'SORTIE_MANQUANTE'"
+            . " AND corrected = 0"
+            . " AND deleted = 0"
+            . " AND " . $this->sqlFiltreJour($jour);
+
+        $resql = $this->db->query($sql);
+        if (!$resql) {
+            return 0;
+        }
+
+        return (int) $this->db->affected_rows($resql);
+    }
+
+    /**
+     * Employés en sortie manquante pour une journée donnée.
+     *
+     * @param  string $jour Date 'Y-m-d'
+     * @return array        [['fk_user'=>int, 'nom'=>string, 'section'=>string], …]
+     */
+    public function listerSortiesManquantes($jour)
+    {
+        global $conf;
+
+        $out = [];
+        $sql = "SELECT e.fk_user, e.section, u.firstname, u.lastname"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
+            . " LEFT JOIN " . MAIN_DB_PREFIX . "user u ON u.rowid = e.fk_user"
+            . " WHERE e.entity = " . (int) $conf->entity
+            . " AND e.anomaly_type = 'SORTIE_MANQUANTE'"
+            . " AND e.corrected = 0"
+            . " AND e.deleted = 0"
+            // Ces lignes n'ont pas d'horodatage : c'est date_creation qui les situe.
+            . " AND DATE(e.date_creation) = '" . $this->db->escape($jour) . "'"
+            . " ORDER BY u.lastname ASC, e.section ASC";
+
+        $res = $this->db->query($sql);
+        if ($res) {
+            while ($obj = $this->db->fetch_object($res)) {
+                $out[] = [
+                    'fk_user' => (int) $obj->fk_user,
+                    'nom'     => trim($obj->firstname . ' ' . $obj->lastname),
+                    'section' => $obj->section,
+                ];
+            }
+            $this->db->free($res);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Adresse à laquelle part l'alerte du soir.
+     *
+     * L'adresse libre saisie dans les paramètres l'emporte ; à défaut, celle
+     * du chef d'atelier désigné. Exposée publiquement pour que le compte rendu
+     * du travail planifié puisse la citer : « e-mail envoyé » sans dire à qui
+     * ne permet pas de comprendre pourquoi personne ne reçoit rien.
+     *
+     * @return string Adresse, ou chaîne vide si aucune n'est déterminable
+     */
+    public function adresseAlerte()
+    {
+        $destinataire = trim(getDolGlobalString('DOLIPOINTAGE_ALERTE_EMAIL', ''));
+        if ($destinataire !== '') {
+            return $destinataire;
+        }
+
+        // À défaut d'adresse libre, celle de la fiche utilisateur du chef
+        // d'atelier désigné dans les paramètres du module.
+        $id_resp = getDolGlobalInt('DOLIPOINTAGE_RESPONSABLE_ID', 0);
+        if ($id_resp > 0) {
+            $res = $this->db->query("SELECT email FROM " . MAIN_DB_PREFIX . "user"
+                . " WHERE rowid = " . (int) $id_resp . " LIMIT 1");
+            if ($res && $this->db->num_rows($res) > 0) {
+                $obj          = $this->db->fetch_object($res);
+                $destinataire = trim((string) $obj->email);
+            }
+            if ($res) { $this->db->free($res); }
+        }
+
+        return $destinataire;
+    }
+
+    /**
+     * Envoie l'alerte par e-mail au destinataire retourné par adresseAlerte().
+     *
+     * @param  string      $sujet   Objet du message
+     * @param  string      $message Corps, en texte brut
+     * @return bool|string          true si envoyé, sinon le motif de l'échec
+     */
+    private function envoyerEmail($sujet, $message)
+    {
+        global $conf;
+
+        $destinataire = $this->adresseAlerte();
+
+        if ($destinataire === '') {
+            return 'aucune adresse : renseignez « E-mail des alertes » dans les paramètres, '
+                . 'ou une adresse sur la fiche du chef d\'atelier';
+        }
+
+        $expediteur = getDolGlobalString('MAIN_MAIL_EMAIL_FROM', '');
+        if ($expediteur === '') {
+            return 'expéditeur non configuré dans Dolibarr (Configuration → E-mails)';
+        }
+
+        require_once DOL_DOCUMENT_ROOT . '/core/class/CMailFile.class.php';
+
+        $envoi = new CMailFile($sujet, $destinataire, $expediteur, $message);
+        if (!$envoi->sendfile()) {
+            return $envoi->error ?: 'échec d\'envoi';
+        }
+
+        return true;
+    }
+
+    /**
+     * Envoie un message au chef d'atelier via le bot Telegram du module.
+     *
+     * Le jeton est lu ici, côté serveur, et n'apparaît dans aucune réponse
+     * d'API. Il est déchiffré au besoin : Dolibarr 22 chiffre au repos les
+     * constantes dont le nom contient « TOKEN ».
+     *
+     * @param  string    $message Texte à envoyer
+     * @return bool|string        true si envoyé, sinon le motif de l'échec
+     */
+    private function envoyerTelegram($message)
+    {
+        $token = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_TOKEN', '');
+        $chat  = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_CHAT_ID', '');
+
+        if (strpos($token, 'dolcrypt:') === 0 && function_exists('dolDecrypt')) {
+            $token = dolDecrypt($token);
+        }
+        if (empty($token) || empty($chat)) {
+            return 'non configuré';
+        }
+
+        // geturl.lib.php n'est PAS chargé d'office par Dolibarr : sans ce
+        // require, getURLContent() n'existe pas et l'envoi échoue sans que la
+        // cause soit visible. Erreur relevée au premier lancement réel.
+        require_once DOL_DOCUMENT_ROOT . '/core/lib/geturl.lib.php';
+        if (!function_exists('getURLContent')) {
+            return 'fonction getURLContent introuvable dans core/lib/geturl.lib.php';
+        }
+
+        $url    = 'https://api.telegram.org/bot' . $token . '/sendMessage';
+        $params = http_build_query([
+            'chat_id'                  => $chat,
+            'text'                     => $message,
+            'disable_web_page_preview' => 'true',
+        ]);
+
+        // getURLContent applique les garde-fous de Dolibarr (schémas autorisés,
+        // interdiction des adresses internes) : plus sûr qu'un curl artisanal.
+        $res = getURLContent($url, 'POST', $params, 1, [], ['https'], 0);
+
+        if (!empty($res['curl_error_no'])) {
+            return 'erreur réseau ' . $res['curl_error_no'];
+        }
+        if (isset($res['http_code']) && (int) $res['http_code'] !== 200) {
+            // Telegram explique toujours son refus dans « description » :
+            // « chat not found », « bot was blocked by the user »… Sans ce
+            // détail, un code 400 ne dit pas quoi corriger.
+            $detail = '';
+            if (!empty($res['content'])) {
+                $corps = json_decode($res['content'], true);
+                if (is_array($corps) && !empty($corps['description'])) {
+                    $detail = ' — ' . $corps['description'];
+                }
+            }
+
+            return 'Telegram a répondu ' . (int) $res['http_code'] . $detail;
+        }
+
+        return true;
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // VÉRIFICATION AUTOMATIQUE DES SORTIES MANQUANTES
     // ─────────────────────────────────────────────────────────────────
 
     /**
@@ -1153,7 +1993,6 @@ class DolipointageEvent
         global $conf;
 
         $today = date('Y-m-d');
-        $mode  = getDolGlobalInt('DOLIPOINTAGE_MODE_JOURNEE', 1);
         $nb    = 0;
 
         // Récupération de tous les employés actifs
@@ -1176,7 +2015,14 @@ class DolipointageEvent
                 . " AND entity = " . (int)$conf->entity
                 . " AND DATE(pointage_dt) = '" . $this->db->escape($today) . "'"
                 . " AND corrected = 0"
-                . " AND anomaly_type != 'SORTIE_MANQUANTE'"
+                // Les anomalies SORTIE_MANQUANTE sont écartées : ce sont elles
+                // que la méthode s'apprête éventuellement à créer.
+                // Le test doit rattraper explicitement les lignes à
+                // anomaly_type NULL — c'est-à-dire TOUS les pointages normaux :
+                // « NULL <> 'SORTIE_MANQUANTE' » vaut NULL, donc pas vrai, et
+                // la requête ne retournait quasiment jamais rien.
+                . " AND (anomaly_type IS NULL OR anomaly_type <> 'SORTIE_MANQUANTE')"
+                . " AND deleted = 0"
                 . " ORDER BY pointage_dt ASC";
 
             $res_ev = $this->db->query($sql_ev);
@@ -1188,23 +2034,13 @@ class DolipointageEvent
                 $this->db->free($res_ev);
             }
 
-            if ($mode == 1) {
-                // Mode 1 section — IN sans OUT
-                if (!empty($done['UNIQUE']['IN']) && empty($done['UNIQUE']['OUT'])) {
-                    $this->createSortieManquante($uid, 'UNIQUE', $today);
-                    $nb++;
-                }
-            } else {
-                // Mode 2 sections
-                // Matin : IN sans OUT
-                if (!empty($done['MATIN']['IN']) && empty($done['MATIN']['OUT'])) {
-                    $this->createSortieManquante($uid, 'MATIN', $today);
-                    $nb++;
-                }
-                // Après-midi : IN sans OUT
-                if (!empty($done['APREM']['IN']) && empty($done['APREM']['OUT'])) {
-                    $this->createSortieManquante($uid, 'APREM', $today);
-                    $nb++;
+            // Toute section ENTRÉE sans SORTIE, quelle que soit la forme de la
+            // journée : inutile de savoir si l'employé travaille en continu ou
+            // en deux services, ce sont ses pointages qui le disent. Le
+            // contrôle suit ainsi les plannings individuels sans les relire.
+            foreach ($done as $section => $types) {
+                if (!empty($types['IN']) && empty($types['OUT'])) {
+                    if ($this->createSortieManquante($uid, $section, $today)) { $nb++; }
                 }
             }
         }

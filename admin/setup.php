@@ -66,6 +66,7 @@ if ($action === 'update' && $user->hasRight('dolipointage', 'administrer')) {
         }
         dolibarr_set_const($db, 'DOLIPOINTAGE_TELEGRAM_CHAT_ID', $telegram_chat_id, 'chaine', 0, '', $conf->entity);
         dolibarr_set_const($db, 'DOLIPOINTAGE_HEURE_CRON',       $heure_cron,       'chaine', 0, '', $conf->entity);
+        dolibarr_set_const($db, 'DOLIPOINTAGE_ALERTE_EMAIL',     GETPOST('DOLIPOINTAGE_ALERTE_EMAIL', 'alphanohtml'), 'chaine', 0, '', $conf->entity);
 
         setEventMessages($langs->trans('SetupSaved'), null, 'mesgs');
         header('Location: ' . $_SERVER['PHP_SELF']);
@@ -94,6 +95,7 @@ $responsable_id  = getDolGlobalInt('DOLIPOINTAGE_RESPONSABLE_ID',  1);
 $telegram_token   = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_TOKEN',   '');
 $telegram_chat_id = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_CHAT_ID', '');
 $heure_cron       = getDolGlobalString('DOLIPOINTAGE_HEURE_CRON',        '20:00');
+$alerte_email     = getDolGlobalString('DOLIPOINTAGE_ALERTE_EMAIL',      '');
 
 $sql_users = "SELECT u.rowid, u.firstname, u.lastname"
     . " FROM " . MAIN_DB_PREFIX . "user u"
@@ -154,7 +156,7 @@ print '<option value="1"' . ($mode_journee == 1 ? ' selected' : '') . '>' . $lan
 print '<option value="2"' . ($mode_journee == 2 ? ' selected' : '') . '>' . $langs->trans('ParamModeJournee2') . '</option>';
 print '</select>';
 print '</td>';
-print '<td class="opacitymedium">' . $langs->trans('ParamModeJournee') . '</td>';
+print '<td class="opacitymedium">' . $langs->trans('ParamModeJourneeAide') . '</td>';
 print '</tr>';
 print '</table>';
 
@@ -209,6 +211,18 @@ print '</select>';
 print '</td>';
 print '<td class="opacitymedium">Utilisateur Dolibarr qui recevra les alertes de retard et d\'anomalie</td>';
 print '</tr>';
+
+// Adresse libre, prioritaire sur celle du chef d'atelier : elle permet de
+// viser une boîte partagée (rh@, atelier@) sans dépendre d'un compte
+// nominatif, et de continuer à recevoir les alertes quand le responsable
+// change.
+print '<tr class="oddeven">';
+print '<td>E-mail des alertes</td>';
+print '<td><input type="email" name="DOLIPOINTAGE_ALERTE_EMAIL" class="flat minwidth200"'
+    . ' value="' . dol_escape_htmltag($alerte_email) . '" placeholder="atelier@exemple.fr" style="width:260px"></td>';
+print '<td class="opacitymedium">Destinataire du contrôle du soir. Laissez vide pour utiliser l\'adresse '
+    . 'du chef d\'atelier ci-dessus.</td>';
+print '</tr>';
 print '</table>';
 
 print '<br>';
@@ -255,7 +269,16 @@ print '</tr>';
 
 print '<tr class="oddeven">';
 print '<td>Heure vérification sorties manquantes</td>';
-print '<td><input type="time" name="DOLIPOINTAGE_HEURE_CRON" class="flat" value="' . dol_escape_htmltag($heure_cron) . '" style="width:120px"></td>';
+print '<td><input type="time" name="DOLIPOINTAGE_HEURE_CRON" class="flat" value="' . dol_escape_htmltag($heure_cron) . '" style="width:120px">';
+// Ce réglage sert à créer le travail planifié à la bonne heure. Une fois
+// celui-ci créé, c'est sa propre fiche qui commande : le dire évite de
+// chercher pourquoi un changement ici reste sans effet.
+print '<div class="opacitymedium" style="font-size:11px;margin-top:4px;max-width:520px;">'
+    . 'Heure de première exécution du travail planifié « DoliPointage — contrôle des sorties manquantes », '
+    . 'créé à l\'activation du module. Pour modifier sa programmation ensuite, passez par '
+    . '<a href="' . DOL_URL_ROOT . '/cron/list.php">Outils d\'administration → Travaux planifiés</a>. '
+    . 'Le contrôle ne s\'exécute que si une tâche cron de l\'hébergeur appelle Dolibarr.'
+    . '</div></td>';
 print '<td class="opacitymedium">Heure à laquelle le cron détecte automatiquement les sorties manquantes (défaut : 20:00)</td>';
 print '</tr>';
 print '</table>';

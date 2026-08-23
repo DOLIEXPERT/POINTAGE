@@ -131,6 +131,50 @@ class modDolipointage extends DolibarrModules
         ];
 
         // ─────────────────────────────────────────────────────────────
+        // TRAVAUX PLANIFIÉS
+        //
+        // Le contrôle du soir existait depuis l'origine dans la classe métier,
+        // mais rien ne l'appelait : l'alerte reposait entièrement sur un
+        // automate externe (n8n) qui se contentait de lire une API et de
+        // recopier un message — au prix d'un jeton Telegram exposé dans la
+        // réponse de cette API.
+        //
+        // Déclaré ici, le job est créé à l'activation du module, visible dans
+        // Accueil → Outils d'administration → Travaux planifiés, avec sa date
+        // de dernière exécution et son dernier retour.
+        //
+        // Prérequis : le module « Travaux planifiés » doit être activé ET une
+        // tâche cron côté hébergeur doit appeler scripts/cron/cron_run_jobs.php.
+        // Sans elle, Dolibarr n'exécute rien de lui-même.
+        // ─────────────────────────────────────────────────────────────
+
+        // Première exécution calée sur l'heure choisie dans les paramètres du
+        // module. Elle reste modifiable ensuite sur la fiche du travail.
+        $heure_cron = getDolGlobalString('DOLIPOINTAGE_HEURE_CRON', '20:00');
+        $h_cron     = (int) substr($heure_cron, 0, 2);
+        $m_cron     = (int) substr($heure_cron, 3, 2);
+        $datestart  = dol_mktime($h_cron, $m_cron, 0, (int) date('m'), (int) date('d'), (int) date('Y'));
+
+        $this->cronjobs = [
+            0 => [
+                'label'         => 'DoliPointage — contrôle des sorties manquantes',
+                'jobtype'       => 'method',
+                'class'         => '/dolipointage/class/dolipointageevent.class.php',
+                'objectname'    => 'DolipointageEvent',
+                'method'        => 'cronControleSoir',
+                'parameters'    => '',
+                'comment'       => 'Enregistre une anomalie pour chaque employé entré sans être sorti, '
+                    . 'et prévient le chef d\'atelier sur Telegram. À exécuter une fois par jour, en fin de journée.',
+                'frequency'     => 1,
+                'unitfrequency' => 3600 * 24,
+                'priority'      => 50,
+                'status'        => 1,
+                'test'          => 'isModEnabled("dolipointage")',
+                'datestart'     => $datestart,
+            ],
+        ];
+
+        // ─────────────────────────────────────────────────────────────
         // DROITS D'ACCÈS
         // Format : [id, libellé, type, accordé_par_défaut (0/1), clé]
         //

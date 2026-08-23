@@ -46,7 +46,13 @@ if (empty($key_secret) || $key_provided !== $key_secret) {
 // ─────────────────────────────────────────────────────────────────────
 $today    = date('Y-m-d');
 $date_req = GETPOST('date', 'alpha') ?: $today; // permet de tester sur une date passée
-$mode     = getDolGlobalInt('DOLIPOINTAGE_MODE_JOURNEE', 1);
+
+// Libellés des sections, dans l'ordre d'affichage souhaité. Le nombre de
+// sections n'est PAS lu ici : la cadence dépend désormais du planning de chaque
+// employé, et ce sont ses pointages du jour qui disent la forme réelle de sa
+// journée. Une entrée sans sortie est une sortie manquante, que l'employé
+// travaille en journée continue ou en deux services.
+$labels_section = ['UNIQUE' => 'Journée', 'MATIN' => 'Matin', 'APREM' => 'Après-midi'];
 
 // ─────────────────────────────────────────────────────────────────────
 // RÉCUPÉRATION DES EMPLOYÉS ACTIFS
@@ -78,6 +84,8 @@ $sql_ev = "SELECT e.fk_user, e.type_pointage, e.section, e.pointage_dt"
     . " WHERE e.entity = " . (int)$conf->entity
     . " AND DATE(e.pointage_dt) = '" . $db->escape($date_req) . "'"
     . " AND e.corrected = 0"
+    // Un pointage supprimé ne déclenche plus d'alerte de sortie manquante.
+    . " AND e.deleted = 0"
     . " ORDER BY e.fk_user, e.pointage_dt ASC";
 
 $res_ev    = $db->query($sql_ev);
@@ -105,41 +113,15 @@ foreach ($employees as $emp) {
 
     $problemes = [];
 
-    if ($mode == 1) {
-        // ── Mode 1 section ───────────────────────────────────────
-        $ts_in  = $evs['UNIQUE']['IN']  ?? null;
-        $ts_out = $evs['UNIQUE']['OUT'] ?? null;
+    foreach ($labels_section as $section => $libelle) {
+        $ts_in  = $evs[$section]['IN']  ?? null;
+        $ts_out = $evs[$section]['OUT'] ?? null;
 
         if ($ts_in && !$ts_out) {
             $problemes[] = [
-                'section' => 'Journée',
+                'section' => $libelle,
                 'type'    => 'SORTIE_MANQUANTE',
                 'entree'  => date('H:i', $ts_in),
-            ];
-        }
-    } else {
-        // ── Mode 2 sections ──────────────────────────────────────
-        // Vérification matin
-        $ts_in_matin  = $evs['MATIN']['IN']  ?? null;
-        $ts_out_matin = $evs['MATIN']['OUT'] ?? null;
-
-        if ($ts_in_matin && !$ts_out_matin) {
-            $problemes[] = [
-                'section' => 'Matin',
-                'type'    => 'SORTIE_MANQUANTE',
-                'entree'  => date('H:i', $ts_in_matin),
-            ];
-        }
-
-        // Vérification après-midi
-        $ts_in_aprem  = $evs['APREM']['IN']  ?? null;
-        $ts_out_aprem = $evs['APREM']['OUT'] ?? null;
-
-        if ($ts_in_aprem && !$ts_out_aprem) {
-            $problemes[] = [
-                'section' => 'Après-midi',
-                'type'    => 'SORTIE_MANQUANTE',
-                'entree'  => date('H:i', $ts_in_aprem),
             ];
         }
     }
@@ -156,17 +138,19 @@ foreach ($employees as $emp) {
 // ─────────────────────────────────────────────────────────────────────
 // RÉPONSE JSON
 // ─────────────────────────────────────────────────────────────────────
-$societe          = getDolGlobalString('MAIN_INFO_SOCIETE_NOM',        'Atelier');
-$telegram_token   = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_TOKEN',   '');
-$telegram_chat_id = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_CHAT_ID', '');
+$societe = getDolGlobalString('MAIN_INFO_SOCIETE_NOM', 'Atelier');
 
+// Le jeton Telegram et l'identifiant de conversation ne sont PLUS renvoyés.
+// Ils l'étaient pour épargner un réglage à l'automate externe, ce qui revenait
+// à livrer le bot à quiconque détient la clé de cette API — la même clé que
+// celle stockée dans la flash de la pointeuse, récupérable en démontant le
+// boîtier. L'envoi de l'alerte se fait désormais côté serveur, par le travail
+// planifié « DoliPointage — contrôle des sorties manquantes ».
 echo json_encode([
-    'date'              => $date_req,
-    'societe'           => $societe,
-    'total'             => count($manquants),
-    'manquants'         => $manquants,
-    'telegram_token'    => $telegram_token,
-    'telegram_chat_id'  => $telegram_chat_id,
+    'date'      => $date_req,
+    'societe'   => $societe,
+    'total'     => count($manquants),
+    'manquants' => $manquants,
 ], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
 
 $db->close();

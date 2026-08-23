@@ -83,12 +83,42 @@ if ($action === 'supprimer' && $congeid > 0 && $user->hasRight('dolipointage', '
 // ─────────────────────────────────────────────────────────────────────
 // FILTRES
 // ─────────────────────────────────────────────────────────────────────
-$filter_user  = GETPOST('filter_user',  'int');
-$filter_month = (int)(GETPOST('filter_month','int') ?: date('m'));
-$filter_year  = (int)(GETPOST('filter_year', 'int') ?: date('Y'));
+$filter_user = GETPOST('filter_user', 'int');
 
-$date_start = sprintf('%04d-%02d-01', $filter_year, $filter_month);
-$date_end   = date('Y-m-t', mktime(0,0,0,$filter_month,1,$filter_year));
+// Le mois n'est plus obligatoire : 0 = toute l'année. Un congé d'été n'est
+// visible qu'en juillet et août, ce qui rendait l'écran vide onze mois sur
+// douze et donnait l'impression qu'aucun congé n'était enregistré.
+// L'année accepte 0 à son tour = tout l'historique, ce qui permet de sortir
+// la liste complète d'un employé en le choisissant dans la liste déroulante.
+$filter_month = GETPOSTISSET('filter_month') ? (int) GETPOST('filter_month', 'int') : 0;
+$filter_year  = GETPOSTISSET('filter_year')  ? (int) GETPOST('filter_year',  'int') : (int) date('Y');
+
+if ($filter_year <= 0) {
+    $date_start = null;                                   // tout l'historique
+    $date_end   = null;
+} elseif ($filter_month >= 1 && $filter_month <= 12) {
+    $date_start = sprintf('%04d-%02d-01', $filter_year, $filter_month);
+    $date_end   = date('Y-m-t', mktime(0, 0, 0, $filter_month, 1, $filter_year));
+} else {
+    $filter_month = 0;
+    $date_start   = sprintf('%04d-01-01', $filter_year);
+    $date_end     = sprintf('%04d-12-31', $filter_year);
+}
+
+// Années réellement présentes en base, pour ne pas proposer des années vides
+// ni masquer un congé saisi hors de la fenêtre courante.
+$an_min = (int) date('Y');
+$an_max = (int) date('Y');
+$res_an = $db->query("SELECT MIN(YEAR(date_debut)) AS mn, MAX(YEAR(date_fin)) AS mx"
+    . " FROM " . MAIN_DB_PREFIX . "dolipointage_conges"
+    . " WHERE entity = " . (int) $conf->entity);
+if ($res_an) {
+    $o_an = $db->fetch_object($res_an);
+    if ($o_an && $o_an->mn) { $an_min = min($an_min, (int) $o_an->mn); }
+    if ($o_an && $o_an->mx) { $an_max = max($an_max, (int) $o_an->mx); }
+    $db->free($res_an);
+}
+$an_max = max($an_max, (int) date('Y') + 1);
 
 // ─────────────────────────────────────────────────────────────────────
 // DONNÉES
@@ -101,12 +131,17 @@ $sql_c = "SELECT c.rowid, c.fk_user, c.date_debut, c.date_fin,"
     . " FROM " . MAIN_DB_PREFIX . "dolipointage_conges c"
     . " LEFT JOIN " . MAIN_DB_PREFIX . "user u  ON u.rowid  = c.fk_user"
     . " LEFT JOIN " . MAIN_DB_PREFIX . "user cr ON cr.rowid = c.fk_cree_par"
-    . " WHERE c.entity = " . (int)$conf->entity
-    . " AND ("
-    . "   (c.date_debut BETWEEN '" . $db->escape($date_start) . "' AND '" . $db->escape($date_end) . "')"
-    . "   OR (c.date_fin BETWEEN '" . $db->escape($date_start) . "' AND '" . $db->escape($date_end) . "')"
-    . "   OR (c.date_debut <= '" . $db->escape($date_start) . "' AND c.date_fin >= '" . $db->escape($date_end) . "')"
-    . " )";
+    . " WHERE c.entity = " . (int)$conf->entity;
+
+// Sans borne de date, on sort tout l'historique : c'est le mode « liste
+// complète », utile employé par employé.
+if ($date_start !== null) {
+    $sql_c .= " AND ("
+        . "   (c.date_debut BETWEEN '" . $db->escape($date_start) . "' AND '" . $db->escape($date_end) . "')"
+        . "   OR (c.date_fin BETWEEN '" . $db->escape($date_start) . "' AND '" . $db->escape($date_end) . "')"
+        . "   OR (c.date_debut <= '" . $db->escape($date_start) . "' AND c.date_fin >= '" . $db->escape($date_end) . "')"
+        . " )";
+}
 if ($filter_user > 0) $sql_c .= " AND c.fk_user = " . (int)$filter_user;
 $sql_c .= " ORDER BY c.date_debut DESC, u.lastname ASC";
 
@@ -269,20 +304,38 @@ if ($user->hasRight('dolipointage', 'corriger')) {
 print '<div class="cg-divider"></div>';
 
 // ── Section 2 : Liste des congés ──────────────────────────────────────
-print '<div class="cg-section">Congés enregistrés — '.dol_escape_htmltag($mois_fr[$filter_month].' '.$filter_year).'</div>';
+// Titre calé sur la sélection : l'utilisateur doit lire ce qu'il regarde.
+if ($filter_year <= 0)          { $periode_label = 'tout l\'historique'; }
+elseif ($filter_month >= 1)     { $periode_label = $mois_fr[$filter_month] . ' ' . $filter_year; }
+else                            { $periode_label = 'année ' . $filter_year; }
+
+$nb_jours_total = 0;
+foreach ($conges as $c_tot) {
+    if ($c_tot->statut !== 'annule') { $nb_jours_total += (int) $c_tot->nb_jours; }
+}
+
+print '<div class="cg-section">Congés enregistrés — ' . dol_escape_htmltag($periode_label);
+if (!empty($conges)) {
+    print ' <span style="font-weight:400;color:#666;font-size:13px;">('
+        . count($conges) . ' ligne' . (count($conges) > 1 ? 's' : '')
+        . ' · ' . $nb_jours_total . ' jour' . ($nb_jours_total > 1 ? 's' : '') . ')</span>';
+}
+print '</div>';
 
 // Filtres liste
 print '<form method="GET" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" style="display:contents;">';
 print '<div class="cg-filters">';
 print '<label>Période</label>';
 print '<select name="filter_month">';
+print '<option value="0"' . ($filter_month == 0 ? ' selected' : '') . '>— Toute l\'année —</option>';
 for ($m = 1; $m <= 12; $m++) {
     $sel = ($m == $filter_month) ? ' selected' : '';
     print '<option value="'.$m.'"'.$sel.'>'.dol_escape_htmltag($mois_fr[$m]).'</option>';
 }
 print '</select>';
 print '<select name="filter_year">';
-for ($y = (int)date('Y')-1; $y <= (int)date('Y')+1; $y++) {
+print '<option value="0"' . ($filter_year <= 0 ? ' selected' : '') . '>— Toutes les années —</option>';
+for ($y = $an_min; $y <= $an_max; $y++) {
     $sel = ($y == $filter_year) ? ' selected' : '';
     print '<option value="'.$y.'"'.$sel.'>'.$y.'</option>';
 }
@@ -303,7 +356,10 @@ print '</form>';
 
 // Tableau
 if (empty($conges)) {
-    print '<div class="cg-empty">Aucun congé enregistré sur cette période.</div>';
+    print '<div class="cg-empty">Aucun congé enregistré sur cette période'
+        . ($filter_user > 0 ? ' pour cet employé' : '')
+        . '.' . ($filter_year > 0 ? ' Choisissez « Toutes les années » pour voir tout l\'historique.' : '')
+        . '</div>';
 } else {
     // Map dot classes
     $dot_map = ['CP'=>'cg-dot-cp','RTT'=>'cg-dot-rtt','MALADIE'=>'cg-dot-mal','FORMATION'=>'cg-dot-for','AUTRE'=>'cg-dot-aut'];

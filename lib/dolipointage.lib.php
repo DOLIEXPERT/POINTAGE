@@ -84,6 +84,39 @@ function dolipointage_section_label($section, $mode = 1)
  * @param  int    $minutes Nombre de minutes
  * @return string          Ex: "7h 30min"
  */
+function dolipointage_ecart_label($minutes, $avec_html = true)
+{
+    if ($minutes === null) {
+        return $avec_html ? '<span class="opacitymedium">&mdash;</span>' : '';
+    }
+
+    $minutes = (int) $minutes;
+    $abs     = abs($minutes);
+    $val     = ($abs >= 60) ? dolipointage_format_duration($abs) : $abs . ' min';
+
+    if ($minutes < 0) {
+        // L'avance n'est pas une faute : couleur neutre, pas de rouge.
+        $txt = $val . ' d\'avance';
+        $col = '#2c6fa8';
+    } elseif ($minutes > 0) {
+        $txt = $val . ' de retard';
+        $col = '#c0392b';
+    } else {
+        $txt = 'à l\'heure';
+        $col = '#1E7A45';
+    }
+
+    return $avec_html
+        ? '<span style="color:' . $col . ';font-size:12px;white-space:nowrap;">' . $txt . '</span>'
+        : $txt;
+}
+
+/**
+ * Durée en minutes formatée « 3h 05min ».
+ *
+ * @param  int    $minutes Minutes
+ * @return string          Durée lisible
+ */
 function dolipointage_format_duration($minutes)
 {
     if ($minutes <= 0) {

@@ -97,6 +97,8 @@ $sql_ev = "SELECT e.fk_user, e.type_pointage, e.section,"
     . " WHERE e.entity=" . (int)$conf->entity
     . " AND DATE(e.pointage_dt) BETWEEN '".$db->escape($date_start)."' AND '".$db->escape($date_end)."'"
     . " AND e.corrected=0"
+    // Un pointage supprimé ne compte plus dans les heures ni les anomalies.
+    . " AND e.deleted=0"
     // Même périmètre que la liste des employés : le compteur d'anomalies ne doit
     // pas remonter les événements d'un compte exclu du pointage
     . " AND (c.concerne_pointage IS NULL OR c.concerne_pointage = 1)"
@@ -166,6 +168,9 @@ foreach ($employees as $emp) {
 // ─────────────────────────────────────────────────────────────────────
 $today_status  = [];
 $last_pointage = [];
+// Dernière ENTRÉE de la journée, avec sa section : sert à afficher l'écart à
+// l'horaire prévu sur la pastille de présence.
+$last_entree   = [];
 
 foreach ($employees as $emp) {
     $uid     = (int)$emp->rowid;
@@ -174,7 +179,11 @@ foreach ($employees as $emp) {
     $has_out = false;
     $last_ts = null;
     foreach ($evs as $ev) {
-        if ($ev->type_pointage === 'IN')  { $has_in  = true; $last_ts = $db->jdate($ev->pointage_dt); }
+        if ($ev->type_pointage === 'IN')  {
+            $has_in  = true;
+            $last_ts = $db->jdate($ev->pointage_dt);
+            $last_entree[$uid] = ['ts' => $last_ts, 'section' => $ev->section];
+        }
         if ($ev->type_pointage === 'OUT') { $has_out = true; $last_ts = $db->jdate($ev->pointage_dt); }
     }
     if ($has_in && $has_out) $today_status[$uid] = 'sorti';
@@ -310,6 +319,12 @@ for ($y = (int)date('Y')-1; $y <= (int)date('Y')+1; $y++) {
 }
 print '</select>';
 print '<button type="submit" class="dp-btn-primary">Afficher</button>';
+// Export de la synthèse du mois affiché, tous employés confondus. Les chiffres
+// sont ceux de cet écran : l'export appelle la même méthode de calcul.
+print '<a href="export_csv.php?filter_month=' . (int) $filter_month . '&filter_year=' . (int) $filter_year . '"'
+    . ' class="dp-btn-primary" style="text-decoration:none;margin-left:8px;display:inline-flex;align-items:center;"'
+    . ' title="Une ligne par employé : heures théoriques et réalisées, solde, absences, congés, retards">'
+    . 'Exporter CSV</a>';
 print '</div>';
 print '</form>';
 print '</div>';
@@ -422,6 +437,15 @@ foreach ($employees as $emp) {
     if ($statut === 'present') {
         $dot = 'dp-dot-green';
         $sub = 'En atelier'.($last ? ' depuis '.date('H\hi', $last) : '');
+        // Écart à l'horaire prévu, affiché seulement s'il y en a un : arriver à
+        // l'heure ne mérite pas de commentaire.
+        $ent = $last_entree[$uid] ?? null;
+        if ($ent) {
+            $ecart = $dp_moteur->ecartEntree($uid, $ent['section'], $ent['ts']);
+            if (!empty($ecart)) {
+                $sub .= ' — ' . dolipointage_ecart_label($ecart, false);
+            }
+        }
     } elseif ($statut === 'sorti') {
         $dot = 'dp-dot-blue';
         $sub = 'Sorti'.($last ? ' à '.date('H\hi', $last) : '');

@@ -96,6 +96,8 @@ $sql = "SELECT e.fk_user, e.type_pointage, e.section,"
      . " AND DATE(e.pointage_dt) BETWEEN '" . $db->escape($week_start) . "'"
      . "   AND '" . $db->escape($week_end) . "'"
      . " AND e.corrected = 0"
+     // Un pointage supprimé ne compte plus dans la vue hebdomadaire.
+     . " AND e.deleted = 0"
      . " ORDER BY e.fk_user, e.pointage_dt ASC";
 
 $res_ev = $db->query($sql);

@@ -58,7 +58,10 @@ $sql_ev = "SELECT e.type_pointage, e.section, e.pointage_dt,"
     . " AND e.fk_user=".$fk_user_target
     . " AND DATE(e.pointage_dt) BETWEEN '".$db->escape($date_start)."'"
     . "   AND '".$db->escape($date_end)."'"
-    . " AND e.corrected=0 ORDER BY e.pointage_dt ASC";
+    . " AND e.corrected=0"
+    // Un pointage supprimé ne compte plus dans le récapitulatif mensuel.
+    . " AND e.deleted=0"
+    . " ORDER BY e.pointage_dt ASC";
 $res_ev = $db->query($sql_ev);
 $events_by_day = [];
 if ($res_ev) {
@@ -95,12 +98,62 @@ foreach ($recap['days'] as $j) {
 }
 $libelle_theorique = $sur_repli ? 'Théorique par défaut' : 'Théorique planifié';
 
+/**
+ * Heure d'entrée d'une session, mise en évidence selon son écart à l'horaire.
+ *
+ * Le rouge se pose sur l'heure réellement fautive, et sur elle seule : une
+ * entrée à l'heure le matin ne doit pas passer pour un retard parce que la
+ * reprise de l'après-midi l'était.
+ *
+ * @param  array $session          ['in','out','ecart','retard']
+ * @param  bool  $vide_si_absent   true => cellule vide plutôt qu'un tiret
+ * @return string                  HTML prêt à imprimer
+ */
+function dpHeureEntree($session, $vide_si_absent)
+{
+    if (empty($session['in'])) {
+        return $vide_si_absent ? '' : '—';
+    }
+
+    $heure = htmlspecialchars($session['in']);
+    $ecart = isset($session['ecart']) ? $session['ecart'] : null;
+    $titre = ($ecart === null) ? '' : ' title="' . htmlspecialchars(dolipointage_ecart_label($ecart, false)) . '"';
+
+    if (!empty($session['retard'])) {
+        return '<span class="h-retard"' . $titre . '>' . $heure . '</span>';
+    }
+    // L'avance ne se signale qu'au-delà de cinq minutes. Colorer une minute
+    // d'écart couvrait la colonne de bleu et rendait la couleur muette : quand
+    // tout est signalé, plus rien ne l'est.
+    if ($ecart !== null && $ecart <= -5) {
+        return '<span class="h-avance"' . $titre . '>' . $heure . '</span>';
+    }
+
+    return $heure;
+}
+
 $jours_data  = [];
 $total_min   = $recap['total_minutes'];
 $total_theo  = $recap['total_theorique'];
 $total_abs   = $recap['nb_absences'];
+$total_conge = $recap['nb_conges'];
 $total_ret   = $recap['nb_retards'];
 $total_hsup  = $recap['nb_heures_sup'];
+
+// Solde du mois : réalisé moins théorique. À ne pas confondre avec les
+// dépassements cumulés, qui n'additionnent que les journées excédentaires.
+// Guillaume affichait « +1h15 » de dépassements pour un mois en déficit de
+// dix heures : le salarié signait un document qui disait l'inverse de sa
+// situation réelle.
+$total_solde = $total_min - $total_theo;
+
+// Heures que les congés ont retirées du théorique. Sans cette précision, un
+// lecteur qui connaît le planning (35 h/semaine) ne comprend pas pourquoi le
+// théorique du mois n'est que de 124 h.
+$total_conge_min = isset($recap['minutes_conges']) ? (int) $recap['minutes_conges'] : 0;
+$mention_conges  = ($total_conge_min > 0)
+    ? ' (hors ' . dolipointage_format_duration($total_conge_min) . ' de congés)'
+    : '';
 
 foreach ($recap['days'] as $date_d => $j) {
     // Prévu : les créneaux du planning, tels qu'ils s'appliquaient CE jour-là
@@ -113,8 +166,12 @@ foreach ($recap['days'] as $date_d => $j) {
     $reel = [];
     foreach ($j['paires'] as $p) {
         $reel[] = [
-            'in'  => $p['IN']  ? date('H:i', $p['IN'])  : '',
-            'out' => $p['OUT'] ? date('H:i', $p['OUT']) : '',
+            'in'      => $p['IN']  ? date('H:i', $p['IN'])  : '',
+            'out'     => $p['OUT'] ? date('H:i', $p['OUT']) : '',
+            // Écart et verdict de retard propres à CETTE session : ils
+            // permettent de marquer la seule heure fautive.
+            'ecart'   => isset($p['ECART_IN']) ? $p['ECART_IN'] : null,
+            'retard'  => !empty($p['RETARD']),
         ];
     }
 
@@ -129,8 +186,10 @@ foreach ($recap['days'] as $date_d => $j) {
         'minutes'   => $j['minutes'],
         'theorique' => $j['theorique'],
         'heures_sup'=> $j['heures_sup'],
+        'ecart_jour'=> $j['ecart_jour'],
         'retard'    => $j['retard'],
         'scenario'  => $j['scenario'],
+        'conge'     => $j['conge'],
     ];
 }
 
@@ -172,7 +231,15 @@ td.day-label{text-align:left;font-weight:600}
 
 tr.weekend td{background:#f0f0f0;color:#aaa}
 tr.absent  td{background:#fff0f0;color:#c0392b}
-tr.retard  td{background:#fff8e1;color:#e65100}
+/* Congé validé : violet, comme dans la vue hebdomadaire. Ni faute (rouge),
+   ni journée travaillée (blanc). */
+tr.conge   td{background:#faf5ff;color:#7e22ce}
+/* Fond ambré pour situer la journée, mais le texte reste lisible : seule
+   l'heure réellement en retard est mise en évidence, par .h-retard. */
+tr.retard  td{background:#fff8e1}
+.h-retard{color:#c0392b;font-weight:700}
+.h-avance{color:#2c6fa8}
+.ecart-moins{color:#8a6d3b;font-weight:400}
 tr.present td{background:#fff}
 tr.present:nth-child(even) td{background:#f8fbff}
 /* Même bleu d'attente que la vue hebdomadaire : les deux écrans doivent
@@ -187,8 +254,13 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
 .summary-box .lbl{font-size:10px;color:#555;margin-top:2px}
 .s-hours {border-color:#1B3A6B;color:#1B3A6B}
 .s-absent{border-color:#c0392b;color:#c0392b}
+.s-conge {border-color:#7e22ce;color:#7e22ce}
 .s-retard{border-color:#e65100;color:#e65100}
 .s-hsup  {border-color:#1565a8;color:#1565a8}
+/* Le solde est la seule case qui compare le réalisé au prévu : il se lit
+   avant toutes les autres, d'où le contraste. */
+.s-solde-plus {border-color:#1E7A45;color:#1E7A45}
+.s-solde-moins{border-color:#c0392b;color:#c0392b}
 
 /* ── Signature ───────────────────────────────────────────── */
 .signatures{display:flex;gap:40px;margin-top:28px}
@@ -231,7 +303,7 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
         <div>
             <div class="emp-name"><?= htmlspecialchars($nom_employe) ?></div>
             <div style="font-size:11px;color:#666;margin-top:3px;">
-                <?= $libelle_theorique ?> : <?= dolipointage_format_duration($total_theo) ?> &nbsp;|&nbsp;
+                <?= $libelle_theorique ?> : <?= dolipointage_format_duration($total_theo) ?><?= $mention_conges ?> &nbsp;|&nbsp;
                 Réalisé : <?= dolipointage_format_duration($total_min) ?> &nbsp;|&nbsp;
                 <?= (int)$recap['nb_jours_planifies'] ?> jour<?= $recap['nb_jours_planifies']>1?'s':'' ?>
                 <?= $sur_repli ? 'comptés par défaut' : ('planifié'.($recap['nb_jours_planifies']>1?'s':'')) ?>
@@ -270,6 +342,7 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             $tr_class = 'present';
             if (!$jr['planifie'] && $jr['minutes'] == 0) $tr_class = 'weekend';
             elseif ($jr['futur'])                        $tr_class = 'futur';
+            elseif ($jr['statut']==='conge')             $tr_class = 'conge';
             elseif ($jr['statut']==='absent')            $tr_class = 'absent';
             elseif ($jr['statut']==='retard')            $tr_class = 'retard';
 
@@ -279,14 +352,16 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             // arrivé est une attente, pas une absence de donnée. Le tiret les
             // rendait indiscernables.
             elseif ($jr['futur'])                        $statut_label = 'À venir';
+            elseif ($jr['statut']==='conge')             $statut_label = 'Congé' . ($jr['conge'] && $jr['conge'] !== 'CP' ? ' (' . $jr['conge'] . ')' : '');
             elseif ($jr['statut']==='absent')            $statut_label = 'Absent';
-            elseif ($jr['statut']==='retard')            $statut_label = '⚠ Retard';
+            // Le fond ambré ne colore plus le texte : le statut porte sa couleur.
+            elseif ($jr['statut']==='retard')            $statut_label = '<span class="h-retard">⚠ Retard</span>';
             elseif ($jr['statut']==='present')           $statut_label = '✓ Présent';
             elseif ($jr['statut']==='partiel')           $statut_label = '~ Partiel';
 
             $vide = (!$jr['planifie'] && $jr['minutes'] == 0) || $jr['futur'];
-            $c1 = isset($jr['reel'][0]) ? $jr['reel'][0] : ['in'=>'','out'=>''];
-            $c2 = isset($jr['reel'][1]) ? $jr['reel'][1] : ['in'=>'','out'=>''];
+            $c1 = isset($jr['reel'][0]) ? $jr['reel'][0] : ['in'=>'','out'=>'','ecart'=>null,'retard'=>false];
+            $c2 = isset($jr['reel'][1]) ? $jr['reel'][1] : ['in'=>'','out'=>'','ecart'=>null,'retard'=>false];
             ?>
             <tr class="<?= $tr_class ?>">
                 <td class="day-label"><?= htmlspecialchars($jr['label']) ?></td>
@@ -299,14 +374,18 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
                         <br><span style="color:#b45309;font-weight:700">cond. anormales</span>
                     <?php endif; ?>
                 </td>
-                <td><?= $c1['in']  ?: ($vide ? '' : '—') ?></td>
+                <td><?= dpHeureEntree($c1, $vide) ?></td>
                 <td><?= $c1['out'] ?: ($vide ? '' : '—') ?></td>
-                <td><?= $c2['in']  ?: '' ?></td>
+                <td><?= dpHeureEntree($c2, true) ?></td>
                 <td><?= $c2['out'] ?: '' ?></td>
                 <td style="font-weight:<?= $jr['minutes']>0?'700':'400' ?>">
                     <?= $jr['minutes']>0 ? dolipointage_format_duration($jr['minutes']) : ($vide ? '' : '—') ?>
-                    <?php if ($jr['heures_sup'] > 0): ?>
-                        <br><small style="color:#1565a8;font-weight:400">+<?= dolipointage_format_duration($jr['heures_sup']) ?></small>
+                    <?php if ($jr['ecart_jour'] > 0): ?>
+                        <br><small style="color:#1565a8;font-weight:400">+<?= dolipointage_format_duration($jr['ecart_jour']) ?></small>
+                    <?php elseif ($jr['ecart_jour'] < 0): ?>
+                        <?php /* Le déficit s'affiche comme le dépassement : un décompte
+                                 qui ne montrerait que les heures en plus serait partial. */ ?>
+                        <br><small class="ecart-moins">&minus;<?= dolipointage_format_duration(abs($jr['ecart_jour'])) ?></small>
                     <?php endif; ?>
                 </td>
                 <td><?= $statut_label ?></td>
@@ -317,10 +396,10 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             <tr class="totals">
                 <td class="day-label">TOTAL</td>
                 <td colspan="5" style="text-align:right;font-size:10px">
-                    <?= $libelle_theorique ?> : <?= dolipointage_format_duration($total_theo) ?>
+                    <?= $libelle_theorique ?> : <?= dolipointage_format_duration($total_theo) ?><?= $mention_conges ?>
                 </td>
                 <td><?= dolipointage_format_duration($total_min) ?></td>
-                <td><?= $total_abs ?> abs. / <?= $total_ret ?> ret.</td>
+                <td><?= $total_abs ?> abs.<?= $total_conge ? ' / '.$total_conge.' cong.' : '' ?> / <?= $total_ret ?> ret.</td>
             </tr>
         </tfoot>
     </table>
@@ -335,13 +414,21 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             <div class="val"><?= $total_abs ?></div>
             <div class="lbl">Jour<?= $total_abs>1?'s':'' ?> d'absence</div>
         </div>
+        <div class="summary-box s-conge">
+            <div class="val"><?= $total_conge ?></div>
+            <div class="lbl">Jour<?= $total_conge>1?'s':'' ?> de congé</div>
+        </div>
         <div class="summary-box s-retard">
             <div class="val"><?= $total_ret ?></div>
             <div class="lbl">Retard<?= $total_ret>1?'s':'' ?></div>
         </div>
         <div class="summary-box s-hsup">
             <div class="val"><?= $total_hsup>0?'+'.dolipointage_format_duration($total_hsup):'0' ?></div>
-            <div class="lbl">Heures sup.</div>
+            <div class="lbl">Dépassements cumulés</div>
+        </div>
+        <div class="summary-box <?= $total_solde < 0 ? 's-solde-moins' : 's-solde-plus' ?>">
+            <div class="val"><?= ($total_solde < 0 ? '−' : '+') . dolipointage_format_duration(abs($total_solde)) ?></div>
+            <div class="lbl">Solde du mois</div>
         </div>
     </div>
 
