@@ -30,7 +30,7 @@ print dol_get_fiche_end();
 
 print '<table class="noborder centpercent">';
 print '<tr class="oddeven"><td class="titlefield" style="width:30%">Module</td><td><b>DOLIPOINTAGE</b></td></tr>';
-print '<tr class="oddeven"><td>Version</td><td>1.1.0</td></tr>';
+print '<tr class="oddeven"><td>Version</td><td>1.2.0</td></tr>';
 print '<tr class="oddeven"><td>Éditeur</td><td>DOLIEXPERT</td></tr>';
 print '<tr class="oddeven"><td>Description</td><td>' . $langs->trans('ModuleDolipointageDescription') . '</td></tr>';
 print '<tr class="oddeven"><td>Compatibilité</td><td>Dolibarr 16+ — PHP 7.4+</td></tr>';
