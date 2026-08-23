@@ -69,7 +69,7 @@ class modDolipointage extends DolibarrModules
         $this->descriptionlong = 'Module de pointage du personnel par QR Code. Chaque employé dispose d\'un QR Code personnel. Gestion des entrées/sorties, modes journée (1 ou 2 sections), alertes retard, tableau de bord RH et récapitulatifs mensuels PDF.';
 
         // Version du module (format X.Y.Z)
-        $this->version = '1.1.0';
+        $this->version = '1.2.0';
 
         // Clé unique (pour l'update check — laisser vide pour un module custom)
         $this->const_name = 'MAIN_MODULE_' . strtoupper($this->name);
