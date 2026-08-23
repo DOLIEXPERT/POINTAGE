@@ -22,7 +22,7 @@ if (!$res) { die('Impossible de trouver main.inc.php.'); }
 dol_include_once('/dolipointage/lib/dolipointage.lib.php');
 dol_include_once('/dolipointage/class/dolipointageevent.class.php');
 
-if (!$user->hasRight('dolipointage', 'lire')) { accessforbidden(); }
+if (!$user->hasRight('dolipointage', 'consulter_tous')) { accessforbidden(); }
 if (empty($conf->dolipointage->enabled))      { accessforbidden('Module DOLIPOINTAGE non activé'); }
 
 // ─────────────────────────────────────────────────────────────────────

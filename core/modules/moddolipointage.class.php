@@ -209,11 +209,25 @@ class modDolipointage extends DolibarrModules
         $r++;
 
         // 50100002 — consultation de TOUS les employés (ex-lire + ex-tableau_bord)
+        //
+        // ATTENTION — NE PAS RENOMMER CETTE CLÉ EN 'lire'. Voir SEC-19.
+        //
+        // User::addrights() du cœur ajoute automatiquement, en plus du droit
+        // demandé, celui du même module dont la clé vaut littéralement 'lire'.
+        // Mesuré le 20/08/2026 sur un compte vierge : accorder 'monespace'
+        // seul depuis une fiche utilisateur allumait aussi ce droit-ci, qui
+        // ouvre les pointages de TOUT LE MONDE — et six écrans acceptent
+        // ?fk_user= sans contrôle d'appartenance. Un mécanicien lisait le
+        // récapitulatif d'un collègue.
+        //
+        // Aucun droit du module ne portant plus la clé 'lire', le cœur ne
+        // trouve rien à ajouter. UserGroup::addrights() n'a jamais eu ce
+        // comportement : l'attribution par groupes était déjà sûre.
         $this->rights[$r][0] = $this->numero . sprintf('%02d', $r + 1);
         $this->rights[$r][1] = 'Consulter les pointages de tous les employés';
         $this->rights[$r][2] = 'r';
         $this->rights[$r][3] = 0;
-        $this->rights[$r][4] = 'lire';
+        $this->rights[$r][4] = 'consulter_tous';
         $r++;
 
         // 50100003
@@ -268,7 +282,7 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 310,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->hasRight("dolipointage", "lire")',
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
             'target'   => '',
             'user'     => 0,
         ];
@@ -284,7 +298,7 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 10,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->hasRight("dolipointage", "lire")',
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
             'target'   => '',
             'user'     => 0,
         ];
@@ -299,7 +313,7 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 20,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->hasRight("dolipointage", "lire")',
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
             'target'   => '',
             'user'     => 0,
         ];
@@ -334,7 +348,7 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 25,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->hasRight("dolipointage", "lire")',
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
             'target'   => '',
             'user'     => 0,
         ];
@@ -349,7 +363,7 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 30,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->hasRight("dolipointage", "lire")',
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
             'target'   => '',
             'user'     => 0,
         ];

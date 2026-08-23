@@ -13,7 +13,7 @@ if (!$res) { die('Impossible de trouver main.inc.php.'); }
 dol_include_once('/dolipointage/lib/dolipointage.lib.php');
 $langs->loadLangs(['dolipointage@dolipointage']);
 
-if (!$user->hasRight('dolipointage', 'lire')) { accessforbidden(); }
+if (!$user->hasRight('dolipointage', 'consulter_tous')) { accessforbidden(); }
 
 $action  = GETPOST('action', 'aZ09');
 $congeid = GETPOST('congeid', 'int');

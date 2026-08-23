@@ -14,7 +14,7 @@ dol_include_once('/dolipointage/lib/dolipointage.lib.php');
 dol_include_once('/dolipointage/class/dolipointageevent.class.php');
 $langs->loadLangs(['dolipointage@dolipointage']);
 
-if (!$user->hasRight('dolipointage', 'lire')) { accessforbidden(); }
+if (!$user->hasRight('dolipointage', 'consulter_tous')) { accessforbidden(); }
 
 $action  = GETPOST('action', 'aZ09');
 $eventid = GETPOST('eventid', 'int');

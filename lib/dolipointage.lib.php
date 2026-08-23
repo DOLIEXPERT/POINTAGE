@@ -182,7 +182,7 @@ function dolipointage_admin_prepare_head()
         $h++;
     }
 
-    if ($user->hasRight('dolipointage', 'lire')) {
+    if ($user->hasRight('dolipointage', 'consulter_tous')) {
         $head[$h][0] = dol_buildpath('/dolipointage/admin/about.php', 1);
         $head[$h][1] = $langs->trans('About');
         $head[$h][2] = 'about';

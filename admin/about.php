@@ -15,7 +15,7 @@ require_once DOL_DOCUMENT_ROOT . '/core/lib/admin.lib.php';
 dol_include_once('/dolipointage/lib/dolipointage.lib.php');
 $langs->loadLangs(['dolipointage@dolipointage', 'admin']);
 
-if (!$user->hasRight('dolipointage', 'lire')) { accessforbidden(); }
+if (!$user->hasRight('dolipointage', 'consulter_tous')) { accessforbidden(); }
 
 llxHeader('', 'À propos — DOLIPOINTAGE', '');
 
