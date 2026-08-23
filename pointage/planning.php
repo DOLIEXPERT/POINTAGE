@@ -1,0 +1,518 @@
+<?php
+/* Copyright (C) 2026 DOLIEXPERT
+ * Vue planning hebdomadaire des présences
+ */
+
+$res = 0;
+if (!$res && file_exists('../main.inc.php'))          { $res = @include '../main.inc.php'; }
+if (!$res && file_exists('../../main.inc.php'))        { $res = @include '../../main.inc.php'; }
+if (!$res && file_exists('../../../main.inc.php'))     { $res = @include '../../../main.inc.php'; }
+if (!$res && file_exists('../../../../main.inc.php'))  { $res = @include '../../../../main.inc.php'; }
+if (!$res) { die('Impossible de trouver main.inc.php.'); }
+
+dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+dol_include_once('/dolipointage/class/dolipointageevent.class.php');
+$langs->loadLangs(['dolipointage@dolipointage']);
+
+if (!$user->hasRight('dolipointage', 'lire')) { accessforbidden(); }
+
+// ─────────────────────────────────────────────────────────────────────
+// CALCUL DE LA SEMAINE AFFICHÉE
+// ─────────────────────────────────────────────────────────────────────
+$week_offset = (int) GETPOST('w', 'int');
+
+$today      = dol_now();
+$today_ymd  = dol_print_date($today, '%Y-%m-%d');
+$dow        = (int) date('N', $today);
+$lundi_ts   = strtotime(date('Y-m-d', $today) . ' -' . ($dow - 1) . ' days');
+$lundi_ts  += $week_offset * 7 * 86400;
+
+// Sept jours : samedi et dimanche se planifient comme les autres, ils doivent
+// donc s'afficher. strftime() disparaît au passage — dépréciée depuis PHP 8.1,
+// et son résultat n'était de toute façon pas utilisé.
+$jours_courts = [1 => 'Lun', 2 => 'Mar', 3 => 'Mer', 4 => 'Jeu', 5 => 'Ven', 6 => 'Sam', 7 => 'Dim'];
+
+$days = [];
+for ($d = 0; $d < 7; $d++) {
+    $ts     = $lundi_ts + $d * 86400;
+    $ymd    = date('Y-m-d', $ts);
+    $days[] = [
+        'ts'    => $ts,
+        'ymd'   => $ymd,
+        'label' => $jours_courts[(int) date('N', $ts)] . ' ' . date('d/m', $ts),
+        'past'  => ($ymd < $today_ymd),
+        'today' => ($ymd === $today_ymd),
+        // Scénario en vigueur ce jour-là, au niveau ATELIER. C'est une propriété
+        // du JOUR et non de l'employé : elle se dit une fois en en-tête de
+        // colonne, pas neuf fois dans les cellules.
+        'scenario' => dolipointage_scenario_actif($db, 0, $ymd),
+    ];
+}
+
+$week_start = $days[0]['ymd'];
+$week_end   = $days[6]['ymd'];
+
+$week_label = 'Semaine du ' . dol_print_date($lundi_ts, '%d %B %Y')
+    . ' au ' . dol_print_date($lundi_ts + 6 * 86400, '%d %B %Y');
+
+$nb_jours_degrades = 0;
+foreach ($days as $d) {
+    if ($d['scenario'] === 'DEGRADE') { $nb_jours_degrades++; }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// DONNÉES — Congés de la semaine
+// ─────────────────────────────────────────────────────────────────────
+$sql_cg = "SELECT c.fk_user, c.date_debut, c.date_fin, c.type_conge"
+    . " FROM " . MAIN_DB_PREFIX . "dolipointage_conges c"
+    . " WHERE c.entity = " . (int)$conf->entity
+    . " AND c.statut = 'valide'"
+    . " AND c.date_debut <= '" . $db->escape($week_end) . "'"
+    . " AND c.date_fin >= '"   . $db->escape($week_start) . "'";
+$res_cg = $db->query($sql_cg);
+
+$conges_semaine = [];
+if ($res_cg) {
+    while ($obj = $db->fetch_object($res_cg)) {
+        $dc = strtotime($obj->date_debut);
+        $df = strtotime($obj->date_fin);
+        for ($tc = $dc; $tc <= $df; $tc += 86400) {
+            $ymd_c = date('Y-m-d', $tc);
+            if ($ymd_c >= $week_start && $ymd_c <= $week_end) {
+                $conges_semaine[$obj->fk_user][$ymd_c] = $obj->type_conge;
+            }
+        }
+    }
+    $db->free($res_cg);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// DONNÉES — Tous les pointages de la semaine
+// ─────────────────────────────────────────────────────────────────────
+$sql = "SELECT e.fk_user, e.type_pointage, e.section,"
+     . " e.pointage_dt, e.is_anomaly, e.anomaly_type, e.corrected"
+     . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
+     . " WHERE e.entity = " . (int)$conf->entity
+     . " AND DATE(e.pointage_dt) BETWEEN '" . $db->escape($week_start) . "'"
+     . "   AND '" . $db->escape($week_end) . "'"
+     . " AND e.corrected = 0"
+     . " ORDER BY e.fk_user, e.pointage_dt ASC";
+
+$res_ev = $db->query($sql);
+
+$pointages = [];
+if ($res_ev) {
+    while ($obj = $db->fetch_object($res_ev)) {
+        $ymd = date('Y-m-d', $db->jdate($obj->pointage_dt));
+        $pointages[$obj->fk_user][$ymd][] = $obj;
+    }
+    $db->free($res_ev);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// LISTE DES EMPLOYÉS
+// ─────────────────────────────────────────────────────────────────────
+$sql_emp = "SELECT u.rowid, u.firstname, u.lastname"
+     . " FROM " . MAIN_DB_PREFIX . "user u"
+     . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
+     . "   ON c.fk_user = u.rowid AND c.entity = " . (int)$conf->entity
+     . " WHERE u.statut = 1 AND u.employee = 1"
+     . " AND u.entity IN (0, " . (int)$conf->entity . ")"
+     // Même périmètre que le tableau de bord : un compte sorti du pointage ne
+     // doit pas réapparaître ici.
+     . " AND (c.concerne_pointage IS NULL OR c.concerne_pointage = 1)"
+     . " ORDER BY u.lastname ASC, u.firstname ASC";
+
+$res_emp   = $db->query($sql_emp);
+$employees = [];
+if ($res_emp) {
+    while ($obj = $db->fetch_object($res_emp)) { $employees[] = $obj; }
+    $db->free($res_emp);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// ANALYSE — déléguée au moteur
+//
+// analyseJour() a disparu : elle rejouait, en moins complet et sur la seule
+// base de DOLIPOINTAGE_MODE_JOURNEE, ce que fait getJourneeCalcul(). Le prévu,
+// le réalisé, l'écart et la distinction entre jour de repos et journée
+// planifiée non pointée viennent tous de là.
+// ─────────────────────────────────────────────────────────────────────
+$moteur = new DolipointageEvent($db);
+$grille = [];
+
+foreach ($employees as $emp) {
+    $uid = (int) $emp->rowid;
+    foreach ($days as $day) {
+        $evs = isset($pointages[$uid][$day['ymd']]) ? $pointages[$uid][$day['ymd']] : [];
+        $grille[$uid][$day['ymd']] = $moteur->getJourneeCalcul($uid, $day['ymd'], $evs);
+    }
+}
+
+function plAvatarBg($firstname, $lastname) {
+    $palette = ['#1B3A6B','#2E6DA4','#166534','#9a3412',
+                '#7e22ce','#0369a1','#92400e','#991b1b','#065f46','#b45309'];
+    return $palette[abs(crc32($firstname . $lastname)) % count($palette)];
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// AFFICHAGE
+// ─────────────────────────────────────────────────────────────────────
+llxHeader('', 'Planning hebdomadaire — DOLIPOINTAGE', '');
+
+print load_fiche_titre('Planning hebdomadaire', '', 'dolipointage@dolipointage');
+
+print <<<CSS
+<style>
+.pl-page{padding:4px 0 32px}
+.pl-topbar{display:flex;align-items:center;gap:10px;margin-bottom:20px;flex-wrap:wrap}
+.pl-week-label{font-size:15px;font-weight:500;color:var(--color-text-primary)}
+.pl-legend{display:flex;gap:12px;margin-bottom:16px;flex-wrap:wrap;align-items:center}
+.pl-leg-item{display:flex;align-items:center;gap:5px;font-size:12px;color:#555}
+.pl-leg-dot{width:10px;height:10px;border-radius:2px;flex-shrink:0}
+.pl-table-wrap{border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;margin-bottom:24px}
+.pl-table{width:100%;border-collapse:collapse}
+.pl-table thead tr{background:#1B3A6B}
+.pl-table th{font-size:12px;font-weight:500;color:#fff;padding:10px 12px;text-align:center;border-right:1px solid rgba(255,255,255,.1)}
+.pl-table th:first-child{text-align:left;min-width:160px;border-right:1px solid rgba(255,255,255,.15)}
+.pl-table th.today-col{background:#2E6DA4}
+.pl-table th:last-child{border-right:none}
+.pl-table tbody tr{border-bottom:0.5px solid #f3f4f6}
+.pl-table tbody tr:last-child{border-bottom:none}
+.pl-table tbody tr:hover{background:#fafafa}
+.pl-table td{padding:4px;vertical-align:middle;border-right:0.5px solid #f3f4f6}
+.pl-table td:last-child{border-right:none}
+.pl-table td.emp-col{padding:10px 14px;font-size:13px;font-weight:500;color:#111;border-left:3px solid #1B3A6B;border-right:1px solid #e5e7eb}
+.pl-cell{border-radius:6px;padding:7px 4px;text-align:center;cursor:default;min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.pl-cell.clickable{cursor:pointer}
+.pl-cell.clickable:hover{opacity:.85}
+.pl-cell-icon{font-size:14px;line-height:1}
+.pl-cell-val{font-size:11px;font-weight:500;line-height:1.3}
+.pl-cell-sub{font-size:10px;opacity:.8}
+/* Statuts — la couleur porte sur le conteneur, pas seulement sur la valeur :
+   le prévu en hérite et reste lisible sur chaque fond, y compris le rouge
+   d'une absence, au lieu d'un gris fixe qui s'y délavait. */
+.pl-present{background:#f0fdf4;border:1px solid #bbf7d0;color:#166534}
+.pl-present .pl-cell-val{color:#166534}
+.pl-retard{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412}
+.pl-retard .pl-cell-val{color:#9a3412}
+.pl-absent{background:#fef2f2;border:1px solid #fecaca;color:#991b1b}
+.pl-absent .pl-cell-val{color:#991b1b}
+.pl-partiel{background:#f0f9ff;border:1px solid #bae6fd;color:#0369a1}
+.pl-partiel .pl-cell-val{color:#0369a1}
+/* Journée planifiée encore à venir : bleu d'attente, pas le gris du néant */
+.pl-futur{background:#f8fbff;border:1px dashed #c7ddf2;color:#5b7fa6}
+.pl-futur .pl-cell-val{color:#7d9dc0;font-style:italic}
+.pl-conge-cp{background:#faf5ff;border:1px solid #e9d5ff;color:#7e22ce}
+.pl-conge-cp .pl-cell-val{color:#7e22ce}
+.pl-conge-rtt{background:#faf5ff;border:1px solid #e9d5ff;color:#7e22ce}
+.pl-conge-rtt .pl-cell-val{color:#7e22ce}
+.pl-conge-mal{background:#faf5ff;border:1px solid #e9d5ff;color:#7e22ce}
+.pl-conge-mal .pl-cell-val{color:#7e22ce}
+.pl-conge-for{background:#faf5ff;border:1px solid #e9d5ff;color:#7e22ce}
+.pl-conge-for .pl-cell-val{color:#7e22ce}
+.pl-conge-aut{background:#f9fafb;border:1px solid #e5e7eb;color:#6b7280}
+.pl-conge-aut .pl-cell-val{color:#6b7280}
+/* KPIs */
+.pl-kpi-row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:1px;background:#e8e8e8;border:1px solid #e8e8e8;border-radius:10px;overflow:hidden;margin-bottom:16px;max-width:780px}
+.pl-kpi{background:#fff !important;padding:14px 20px}
+.pl-kpi-val{font-size:22px;font-weight:500;color:#111;line-height:1}
+.pl-kpi-val.pl-green{color:#166534}
+.pl-kpi-val.pl-amber{color:#92400e}
+.pl-kpi-val.pl-red{color:#991b1b}
+.pl-kpi-val.pl-blue{color:#1B3A6B}
+.pl-kpi-lbl{font-size:12px;color:#aaa;margin-top:4px}
+.pl-tip{font-size:12px;color:#aaa;margin-top:12px}
+.pl-emp-cell{display:flex;align-items:center;gap:9px}
+.pl-av{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:#fff;flex-shrink:0}
+/* Employe passe par le repli : signale une fois, dans sa colonne */
+.pl-emp-sub{font-size:10px;color:#b45309;margin-top:1px;font-weight:400}
+/* En-tetes : aujourd'hui, et jour couvert par une bascule */
+.pl-th-sub{font-size:10px;opacity:.75;margin-top:1px;font-weight:400}
+.pl-th-degrade{color:#fcd34d;opacity:1}
+.pl-table th.degrade-col{background:#8a5a1a}
+.pl-table td.degrade-col{background:#fffbf5}
+/* Prevu au-dessus du realise : il herite de la couleur du statut, attenue par
+   l'opacite. Plus petit et moins dense que le realise, donc subordonne, mais
+   jamais delave — un gris fixe devenait illisible sur le rouge d'une absence. */
+.pl-cell-prevu{font-size:10px;line-height:1.3;margin-bottom:2px;opacity:.72;font-weight:500}
+/* Sur une journee a venir, le prevu EST l'information : on ne l'attenue pas. */
+.pl-futur .pl-cell-prevu{opacity:1;font-weight:600;color:#3d6b99}
+.pl-cell-ecart{font-size:10px;font-weight:600;margin-top:1px}
+.pl-ecart-plus{color:#1565a8}
+.pl-ecart-moins{color:#9a3412}
+/* Jour de repos : distinct d'une journee planifiee non pointee */
+.pl-repos{background:#fafafa;border:1px dashed #e5e7eb}
+.pl-repos .pl-cell-val{color:#c4c4c4;font-style:italic}
+/* Bandeau de semaine couverte par une bascule */
+.pl-bandeau-degrade{font-size:13px;padding:9px 14px;border-radius:8px;background:#fffbf5;
+  border:1px solid #fed7aa;color:#9a3412;margin-bottom:14px}
+</style>
+CSS;
+
+print '<div class="pl-page">';
+
+// ── Navigation semaine ────────────────────────────────────────────────
+print '<div class="pl-topbar">';
+print '<a href="?w=' . ($week_offset - 1) . '" class="butAction" style="font-size:11px;padding:3px 8px;">&#9664; Semaine préc.</a>';
+if ($week_offset !== 0) {
+    print '<a href="?w=0" class="butAction" style="font-size:11px;padding:3px 8px;">Cette semaine</a>';
+}
+print '<span class="pl-week-label">' . dol_escape_htmltag($week_label) . '</span>';
+if ($week_offset < 0) {
+    print '<a href="?w=' . ($week_offset + 1) . '" class="butAction" style="font-size:11px;padding:3px 8px;">Semaine suiv. &#9654;</a>';
+}
+print '</div>';
+
+// ── Légende ───────────────────────────────────────────────────────────
+$legend_items = [
+    ['bg'=>'#f0fdf4', 'border'=>'#bbf7d0', 'label'=>'Présent'],
+    ['bg'=>'#fff7ed', 'border'=>'#fed7aa', 'label'=>'Retard'],
+    ['bg'=>'#fef2f2', 'border'=>'#fecaca', 'label'=>'Absent'],
+    ['bg'=>'#f0f9ff', 'border'=>'#bae6fd', 'label'=>'En cours / partiel'],
+    ['bg'=>'#fdf4ff', 'border'=>'#f0abfc', 'label'=>'Congés payés'],
+    ['bg'=>'#fdf4ff', 'border'=>'#f0abfc', 'label'=>'RTT'],
+    ['bg'=>'#fdf4ff', 'border'=>'#f0abfc', 'label'=>'Maladie'],
+    ['bg'=>'#fdf4ff', 'border'=>'#f0abfc', 'label'=>'Formation'],
+    // « Week-end » n'est plus une catégorie : samedi et dimanche se planifient
+    // comme les autres jours. Ce qui distingue une cellule, c'est d'être
+    // planifiée ou non.
+    ['bg'=>'#f8fbff', 'border'=>'#c7ddf2', 'label'=>'À venir — planifié'],
+    ['bg'=>'#fafafa', 'border'=>'#e5e7eb', 'label'=>'Repos — non planifié'],
+];
+print '<div class="pl-legend">';
+foreach ($legend_items as $li) {
+    print '<div class="pl-leg-item">';
+    print '<div style="width:12px;height:12px;border-radius:3px;background:'.dol_escape_htmltag($li['bg']).';border:1px solid '.dol_escape_htmltag($li['border']).'"></div>';
+    print '<span>' . dol_escape_htmltag($li['label']) . '</span>';
+    print '</div>';
+}
+print '</div>';
+
+// Une bascule couvrant la semaine se dit une fois ici, en complément du
+// marquage des colonnes — plutôt que dans chacune des cellules.
+if ($nb_jours_degrades > 0) {
+    print '<div class="pl-bandeau-degrade">';
+    print '<b>' . (int) $nb_jours_degrades . ' jour' . ($nb_jours_degrades > 1 ? 's' : '') . '</b>'
+        . ' de cette semaine ' . ($nb_jours_degrades > 1 ? 'sont couverts' : 'est couvert')
+        . ' par une période de <b>conditions anormales</b> : les horaires prévus'
+        . ' de ce' . ($nb_jours_degrades > 1 ? 's jours' : ' jour') . ' viennent du planning dégradé.';
+    print ' <span class="opacitymedium">Un employé sans planning dégradé conserve ses horaires normaux.</span>';
+    print '</div>';
+}
+
+if (empty($employees)) {
+    print '<div style="text-align:center;padding:40px;font-size:14px;color:#aaa;">Aucun employé trouvé.</div>';
+    llxFooter(); $db->close(); exit;
+}
+
+// ── Grille planning ───────────────────────────────────────────────────
+$conge_classes = [
+    'CP'        => ['cls'=>'pl-conge-cp',  'icon'=>'🏖️', 'lbl'=>'Congés payés'],
+    'RTT'       => ['cls'=>'pl-conge-rtt', 'icon'=>'📅',  'lbl'=>'RTT'],
+    'MALADIE'   => ['cls'=>'pl-conge-mal', 'icon'=>'🤒',  'lbl'=>'Maladie'],
+    'FORMATION' => ['cls'=>'pl-conge-for', 'icon'=>'📚',  'lbl'=>'Formation'],
+    'AUTRE'     => ['cls'=>'pl-conge-aut', 'icon'=>'📋',  'lbl'=>'Congé'],
+];
+
+print '<div class="pl-table-wrap">';
+print '<table class="pl-table">';
+
+// En-tête
+print '<thead><tr>';
+print '<th style="text-align:left;">Employé</th>';
+foreach ($days as $day) {
+    // Le scénario marque la colonne, pas les cellules : une bascule vaut pour
+    // tout l'atelier, la répéter par employé n'ajouterait rien.
+    $classes = ($day['today'] ? ' today-col' : '')
+             . ($day['scenario'] === 'DEGRADE' ? ' degrade-col' : '');
+    $th_style = ($day['ymd'] <= $today_ymd)
+        ? ' style="cursor:pointer;" onclick="window.location=\'list.php?filter_date='.$day['ymd'].'&filter_user=0\'"'
+        : '';
+
+    print '<th class="'.$classes.'"'.$th_style.'>';
+    print dol_escape_htmltag($day['label']);
+    if ($day['today']) {
+        print '<div class="pl-th-sub">Aujourd\'hui</div>';
+    }
+    if ($day['scenario'] === 'DEGRADE') {
+        print '<div class="pl-th-sub pl-th-degrade">cond. anormales</div>';
+    }
+    print '</th>';
+}
+print '</tr></thead><tbody>';
+
+foreach ($employees as $emp) {
+    $uid = (int) $emp->rowid;
+    $nom = trim($emp->firstname . ' ' . $emp->lastname);
+
+    // Un employé sans planning passe par le repli vers l'ancienne configuration :
+    // il a une durée théorique forfaitaire mais aucun créneau. On le signale une
+    // fois dans sa colonne — c'est une propriété de l'employé, pas du jour — et
+    // on renonce à afficher un écart pour lui : la référence serait un forfait de
+    // huit heures que personne n'a choisi.
+    $sans_planning = false;
+    foreach ($days as $day) {
+        if ($grille[$uid][$day['ymd']]['source'] === 'repli') { $sans_planning = true; break; }
+    }
+
+    print '<tr>';
+
+    $parts    = array_filter(explode(' ', $nom));
+    $initials = '';
+    foreach (array_slice(array_values($parts), 0, 2) as $p) {
+        $initials .= strtoupper(mb_substr($p, 0, 1, 'UTF-8'));
+    }
+    $av_bg = plAvatarBg($emp->firstname ?? '', $emp->lastname ?? '');
+
+    print '<td class="emp-col">';
+    print '<div class="pl-emp-cell">';
+    print '<div class="pl-av" style="background:' . dol_escape_htmltag($av_bg) . ';">' . dol_escape_htmltag($initials) . '</div>';
+    print '<div>';
+    print '<span>' . dol_escape_htmltag($nom) . '</span>';
+    if ($sans_planning) {
+        print '<div class="pl-emp-sub">planning non saisi</div>';
+    }
+    print '</div>';
+    print '</div>';
+    print '</td>';
+
+    foreach ($days as $day) {
+        $ymd        = $day['ymd'];
+        $j          = $grille[$uid][$ymd];
+        $type_conge = isset($conges_semaine[$uid][$ymd]) ? $conges_semaine[$uid][$ymd] : null;
+        $futur      = (!$day['past'] && !$day['today']);
+        $repli      = ($j['source'] === 'repli');
+
+        // Prévu : les créneaux du scénario applicable CE jour-là
+        $prevu = [];
+        foreach ($j['creneaux'] as $c) { $prevu[] = $c['debut'] . '-' . $c['fin']; }
+
+        $sub   = '';
+        $ecart = null;
+
+        if ($type_conge !== null && $j['travaille'] == 0) {
+            $cg       = isset($conge_classes[$type_conge]) ? $conge_classes[$type_conge] : $conge_classes['AUTRE'];
+            $cell_cls = $cg['cls'];
+            $val      = $cg['lbl'];
+            $prevu    = [];
+        } elseif (!$j['planifie'] && $j['travaille'] == 0) {
+            // Jour de repos — à ne pas confondre avec une journée planifiée
+            // restée sans pointage, qui est une absence.
+            $cell_cls = 'pl-repos';
+            $val      = 'Repos';
+        } elseif ($futur) {
+            // Journée planifiée pas encore arrivée. Un tiret la rendait
+            // indiscernable d'une journée passée sans pointage — or l'une est
+            // une attente, l'autre une absence.
+            $cell_cls = 'pl-futur';
+            $val      = 'À venir';
+        } elseif ($j['travaille'] > 0) {
+            $cell_cls = $j['retard'] ? 'pl-retard' : 'pl-present';
+            $val      = dolipointage_format_duration($j['travaille']);
+            if ($j['retard']) { $sub = 'retard'; }
+            if (!$repli && $j['planifie'] && $j['theorique'] > 0) {
+                $ecart = $j['travaille'] - $j['theorique'];
+                // La journée en cours n'est pas finie : annoncer un déficit
+                // avant l'heure de sortie, c'est rendre un verdict sur une
+                // journée encore ouverte. Un excédent, lui, est déjà acquis
+                // et reste affiché.
+                if ($day['today'] && $ecart < 0) {
+                    $ecart = null;
+                    $sub   = ($sub === '') ? 'en cours' : $sub . ' · en cours';
+                }
+            }
+        } elseif ($j['absence']) {
+            $cell_cls = 'pl-absent';
+            $val      = 'Absent';
+        } else {
+            // Des pointages existent mais aucune session n'est close. Sur la
+            // journée en cours c'est normal — quelqu'un est entré et n'est pas
+            // ressorti. Sur un jour passé, c'est un défaut : « En cours… »
+            // laissait croire à une journée encore ouverte.
+            $cell_cls = 'pl-partiel';
+            $val      = $day['today'] ? 'En cours…' : 'Incomplet';
+        }
+
+        $clickable = $futur ? '' : ' clickable';
+        // Le filtre porte sur l'employé de la ligne, et non sur tout le monde :
+        // on clique sur une cellule pour voir CE jour de CETTE personne.
+        $onclick   = $futur ? ''
+            : ' onclick="window.location=\'list.php?filter_date=' . $ymd . '&filter_user=' . $uid . '\'"';
+
+        print '<td' . ($day['scenario'] === 'DEGRADE' ? ' class="degrade-col"' : '') . '>';
+        print '<div class="pl-cell ' . dol_escape_htmltag($cell_cls) . $clickable . '"' . $onclick . '>';
+
+        if (!empty($prevu)) {
+            print '<div class="pl-cell-prevu">' . implode('<br>', array_map('dol_escape_htmltag', $prevu)) . '</div>';
+        }
+
+        print '<div class="pl-cell-val">' . dol_escape_htmltag($val) . '</div>';
+
+        if ($sub !== '') {
+            print '<div class="pl-cell-sub">' . dol_escape_htmltag($sub) . '</div>';
+        }
+        if ($ecart !== null && $ecart !== 0) {
+            print '<div class="pl-cell-ecart ' . ($ecart > 0 ? 'pl-ecart-plus' : 'pl-ecart-moins') . '">'
+                . ($ecart > 0 ? '+' : '−') . dol_escape_htmltag(dolipointage_format_duration(abs($ecart)))
+                . '</div>';
+        }
+
+        print '</div>';
+        print '</td>';
+    }
+
+    print '</tr>';
+}
+
+print '</tbody></table></div>';
+
+// ── KPIs semaine ──────────────────────────────────────────────────────
+// Calculés sur la grille déjà construite : aucune analyse n'est rejouée.
+$nb_presents       = 0;
+$nb_retards        = 0;
+$nb_absences       = 0;
+$total_minutes_all = 0;
+$total_theo_all    = 0;
+
+foreach ($employees as $emp) {
+    $uid = (int) $emp->rowid;
+    foreach ($days as $day) {
+        if (!$day['past'] && !$day['today']) { continue; }
+        $j = $grille[$uid][$day['ymd']];
+
+        if ($j['travaille'] > 0) { $nb_presents++; }
+        if ($j['retard'])        { $nb_retards++; }
+        if ($j['absence'])       { $nb_absences++; }
+
+        $total_minutes_all += $j['travaille'];
+        // Le théorique n'agrège que les employés réellement planifiés : ajouter
+        // le forfait de repli mélangerait une référence choisie et une par défaut.
+        if ($j['planifie'] && $j['source'] !== 'repli') {
+            $total_theo_all += $j['theorique'];
+        }
+    }
+}
+
+print '<div class="pl-kpi-row">';
+$kpis = [
+    ['val'=>$nb_presents,                                    'lbl'=>'Jours présence',    'cls'=>'pl-green'],
+    ['val'=>$nb_retards,                                     'lbl'=>'Retards',            'cls'=>$nb_retards  > 0 ? 'pl-amber' : ''],
+    ['val'=>$nb_absences,                                    'lbl'=>'Absences',           'cls'=>$nb_absences > 0 ? 'pl-red'   : ''],
+    ['val'=>dolipointage_format_duration($total_minutes_all),'lbl'=>'Total heures',       'cls'=>'pl-blue'],
+    ['val'=>dolipointage_format_duration($total_theo_all),   'lbl'=>'Théorique planifié', 'cls'=>''],
+];
+foreach ($kpis as $k) {
+    print '<div class="pl-kpi">';
+    print '<div class="pl-kpi-val '.dol_escape_htmltag($k['cls']).'">'.dol_escape_htmltag((string)$k['val']).'</div>';
+    print '<div class="pl-kpi-lbl">'.dol_escape_htmltag($k['lbl']).'</div>';
+    print '</div>';
+}
+print '</div>';
+
+print '<div class="pl-tip">Cliquez sur une cellule pour voir le détail des pointages de ce jour.</div>';
+
+print '</div>'; // .pl-page
+
+llxFooter();
+$db->close();

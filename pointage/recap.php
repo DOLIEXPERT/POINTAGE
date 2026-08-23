@@ -1,0 +1,391 @@
+<?php
+/* Copyright (C) 2026 DOLIEXPERT
+ * Récapitulatif mensuel — page HTML optimisée impression / PDF
+ */
+
+$res = 0;
+if (!$res && file_exists('../main.inc.php'))          { $res = @include '../main.inc.php'; }
+if (!$res && file_exists('../../main.inc.php'))        { $res = @include '../../main.inc.php'; }
+if (!$res && file_exists('../../../main.inc.php'))     { $res = @include '../../../main.inc.php'; }
+if (!$res && file_exists('../../../../main.inc.php'))  { $res = @include '../../../../main.inc.php'; }
+if (!$res) { die('Impossible de trouver main.inc.php.'); }
+
+dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+dol_include_once('/dolipointage/class/dolipointageevent.class.php');
+$langs->loadLangs(['dolipointage@dolipointage']);
+
+if (!$user->hasRight('dolipointage', 'lire')) { accessforbidden(); }
+
+// ─────────────────────────────────────────────────────────────────────
+// PARAMÈTRES
+// ─────────────────────────────────────────────────────────────────────
+$fk_user_target = (int)GETPOST('fk_user', 'int');
+$month          = (int)(GETPOST('month','int') ?: date('m'));
+$year           = (int)(GETPOST('year', 'int') ?: date('Y'));
+
+if ($fk_user_target <= 0) {
+    header('Location: index.php'); exit;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// DONNÉES EMPLOYÉ
+// ─────────────────────────────────────────────────────────────────────
+$sql_u = "SELECT u.rowid, u.firstname, u.lastname"
+    . " FROM " . MAIN_DB_PREFIX . "user u"
+    . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
+    . "   ON c.fk_user=u.rowid AND c.entity=".(int)$conf->entity
+    . " WHERE u.rowid=".$fk_user_target." LIMIT 1";
+$res_u = $db->query($sql_u);
+if (!$res_u || $db->num_rows($res_u)===0) { header('Location: index.php'); exit; }
+$emp = $db->fetch_object($res_u); $db->free($res_u);
+
+$nom_employe = trim($emp->firstname.' '.$emp->lastname);
+// Ni durée forfaitaire ni mode global : la durée théorique se calcule jour par
+// jour depuis le planning, et son cumul du mois sort de getRecapMensuel().
+$societe     = getDolGlobalString('MAIN_INFO_SOCIETE_NOM', 'Atelier');
+
+// ─────────────────────────────────────────────────────────────────────
+// POINTAGES DU MOIS
+// ─────────────────────────────────────────────────────────────────────
+$date_start = sprintf('%04d-%02d-01', $year, $month);
+$date_end   = date('Y-m-t', mktime(0,0,0,$month,1,$year));
+$today_ymd  = date('Y-m-d');
+
+$sql_ev = "SELECT e.type_pointage, e.section, e.pointage_dt,"
+    . " e.is_anomaly, e.anomaly_type"
+    . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
+    . " WHERE e.entity=".(int)$conf->entity
+    . " AND e.fk_user=".$fk_user_target
+    . " AND DATE(e.pointage_dt) BETWEEN '".$db->escape($date_start)."'"
+    . "   AND '".$db->escape($date_end)."'"
+    . " AND e.corrected=0 ORDER BY e.pointage_dt ASC";
+$res_ev = $db->query($sql_ev);
+$events_by_day = [];
+if ($res_ev) {
+    while ($obj = $db->fetch_object($res_ev)) {
+        $ymd = date('Y-m-d', $db->jdate($obj->pointage_dt));
+        $events_by_day[$ymd][] = $obj;
+    }
+    $db->free($res_ev);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// CALCUL JOUR PAR JOUR
+//
+// Délégué à getRecapMensuel() : c'est la MÊME méthode que celle du tableau
+// de bord. Les deux écrans portaient jusqu'ici deux boucles distinctes, qui
+// ne retenaient déjà pas le même pointage de sortie.
+// Les événements du mois, chargés plus haut en une requête, lui sont passés.
+// ─────────────────────────────────────────────────────────────────────
+$dp_moteur = new DolipointageEvent($db);
+$recap     = $dp_moteur->getRecapMensuel($fk_user_target, $month, $year, $events_by_day);
+
+$jours_fr = ['','Lun','Mar','Mer','Jeu','Ven','Sam','Dim'];
+$mois_fr  = ['','janvier','février','mars','avril','mai','juin',
+             'juillet','août','septembre','octobre','novembre','décembre'];
+
+// Cet employé a-t-il un planning, ou passe-t-il par le repli vers l'ancienne
+// configuration ? Dans le second cas, la durée « théorique » est un forfait de
+// 480 minutes par jour ouvré que personne n'a choisi : l'annoncer comme un
+// planning serait faux, et deux employés — l'un planifié, l'autre non —
+// afficheraient les mêmes chiffres sans que rien ne les distingue.
+$sur_repli = false;
+foreach ($recap['days'] as $j) {
+    if ($j['source'] === 'repli') { $sur_repli = true; break; }
+}
+$libelle_theorique = $sur_repli ? 'Théorique par défaut' : 'Théorique planifié';
+
+$jours_data  = [];
+$total_min   = $recap['total_minutes'];
+$total_theo  = $recap['total_theorique'];
+$total_abs   = $recap['nb_absences'];
+$total_ret   = $recap['nb_retards'];
+$total_hsup  = $recap['nb_heures_sup'];
+
+foreach ($recap['days'] as $date_d => $j) {
+    // Prévu : les créneaux du planning, tels qu'ils s'appliquaient CE jour-là
+    $prevu = [];
+    foreach ($j['creneaux'] as $c) { $prevu[] = $c['debut'].'-'.$c['fin']; }
+
+    // Réalisé : les sessions réellement pointées, dans l'ordre chronologique,
+    // quelle que soit leur section. Une journée continue et une journée en
+    // deux services s'affichent de la même façon.
+    $reel = [];
+    foreach ($j['paires'] as $p) {
+        $reel[] = [
+            'in'  => $p['IN']  ? date('H:i', $p['IN'])  : '',
+            'out' => $p['OUT'] ? date('H:i', $p['OUT']) : '',
+        ];
+    }
+
+    $jours_data[] = [
+        'date'      => $date_d,
+        'label'     => $jours_fr[$j['dow']].' '.substr($date_d, 8, 2),
+        'planifie'  => $j['planifie'],
+        'futur'     => $j['futur'],
+        'statut'    => $j['statut'],
+        'prevu'     => $prevu,
+        'reel'      => $reel,
+        'minutes'   => $j['minutes'],
+        'theorique' => $j['theorique'],
+        'heures_sup'=> $j['heures_sup'],
+        'retard'    => $j['retard'],
+        'scenario'  => $j['scenario'],
+    ];
+}
+
+$mois_label = ucfirst($mois_fr[$month]).' '.$year;
+$generated  = date('d/m/Y à H:i');
+$db->close();
+?>
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>Récapitulatif <?= htmlspecialchars($mois_label) ?> — <?= htmlspecialchars($nom_employe) ?></title>
+<style>
+/* ── Style écran ─────────────────────────────────────────── */
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Arial,sans-serif;font-size:12px;color:#222;background:#f0f0f0;padding:20px}
+.page{background:#fff;max-width:800px;margin:0 auto;padding:30px;box-shadow:0 2px 12px rgba(0,0,0,.15)}
+.no-print{text-align:center;margin-bottom:16px}
+.btn-print{background:#1B3A6B;color:#fff;border:none;padding:10px 28px;border-radius:6px;
+  font-size:14px;font-weight:700;cursor:pointer;margin-right:8px}
+.btn-print:hover{background:#2E6DA4}
+.btn-back{background:#888;color:#fff;border:none;padding:10px 18px;border-radius:6px;
+  font-size:14px;cursor:pointer}
+
+/* ── En-tête ─────────────────────────────────────────────── */
+.header{background:#1B3A6B;color:#fff;padding:14px 20px;border-radius:4px 4px 0 0;margin-bottom:0}
+.header h1{font-size:16px;font-weight:700}
+.header p{font-size:11px;opacity:.8;margin-top:3px}
+.info-band{background:#e8eef6;border:1px solid #c5d3e8;padding:10px 16px;
+  display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+.info-band .emp-name{font-size:16px;font-weight:700;color:#1B3A6B}
+.info-band .period{font-size:13px;color:#555}
+
+/* ── Tableau ─────────────────────────────────────────────── */
+table{width:100%;border-collapse:collapse;font-size:11px}
+th{background:#1B3A6B;color:#fff;padding:6px 8px;text-align:center;border:1px solid #0f2548}
+td{padding:5px 8px;border:1px solid #ddd;text-align:center}
+td.day-label{text-align:left;font-weight:600}
+
+tr.weekend td{background:#f0f0f0;color:#aaa}
+tr.absent  td{background:#fff0f0;color:#c0392b}
+tr.retard  td{background:#fff8e1;color:#e65100}
+tr.present td{background:#fff}
+tr.present:nth-child(even) td{background:#f8fbff}
+/* Même bleu d'attente que la vue hebdomadaire : les deux écrans doivent
+   distinguer de la même façon une journée à venir d'une journée sans donnée. */
+tr.futur   td{background:#f8fbff;color:#7d9dc0}
+tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548}
+
+/* ── Résumé ──────────────────────────────────────────────── */
+.summary{display:flex;gap:12px;margin-top:16px;flex-wrap:wrap}
+.summary-box{flex:1;min-width:120px;border:2px solid;border-radius:6px;padding:10px;text-align:center}
+.summary-box .val{font-size:20px;font-weight:700}
+.summary-box .lbl{font-size:10px;color:#555;margin-top:2px}
+.s-hours {border-color:#1B3A6B;color:#1B3A6B}
+.s-absent{border-color:#c0392b;color:#c0392b}
+.s-retard{border-color:#e65100;color:#e65100}
+.s-hsup  {border-color:#1565a8;color:#1565a8}
+
+/* ── Signature ───────────────────────────────────────────── */
+.signatures{display:flex;gap:40px;margin-top:28px}
+.sig-box{flex:1;text-align:center}
+.sig-box .sig-label{font-size:11px;color:#555;margin-bottom:6px}
+.sig-line{border-bottom:1px solid #555;height:36px}
+
+/* ── Pied de page ────────────────────────────────────────── */
+.footer-doc{margin-top:16px;font-size:9px;color:#aaa;text-align:center;border-top:1px solid #eee;padding-top:8px}
+
+/* ── Impression ──────────────────────────────────────────── */
+@media print {
+    body{background:#fff;padding:0}
+    .page{box-shadow:none;padding:0;max-width:100%}
+    .no-print{display:none !important}
+    table{font-size:10px}
+    th,td{padding:4px 6px}
+    @page{margin:15mm 10mm}
+}
+</style>
+</head>
+<body>
+
+<!-- Boutons (masqués à l'impression) -->
+<div class="no-print">
+    <button class="btn-print" onclick="window.print()">🖨️ &nbsp;Imprimer / Enregistrer en PDF</button>
+    <button class="btn-back" onclick="window.close()">✕ Fermer</button>
+</div>
+
+<div class="page">
+
+    <!-- En-tête -->
+    <div class="header">
+        <h1>DOLIPOINTAGE — Récapitulatif mensuel</h1>
+        <p><?= htmlspecialchars($societe) ?> &nbsp;—&nbsp; Généré le <?= $generated ?></p>
+    </div>
+
+    <!-- Infos employé -->
+    <div class="info-band">
+        <div>
+            <div class="emp-name"><?= htmlspecialchars($nom_employe) ?></div>
+            <div style="font-size:11px;color:#666;margin-top:3px;">
+                <?= $libelle_theorique ?> : <?= dolipointage_format_duration($total_theo) ?> &nbsp;|&nbsp;
+                Réalisé : <?= dolipointage_format_duration($total_min) ?> &nbsp;|&nbsp;
+                <?= (int)$recap['nb_jours_planifies'] ?> jour<?= $recap['nb_jours_planifies']>1?'s':'' ?>
+                <?= $sur_repli ? 'comptés par défaut' : ('planifié'.($recap['nb_jours_planifies']>1?'s':'')) ?>
+                <?php if ($sur_repli): ?>
+                    <br><span style="color:#b45309;">Aucun planning n'est saisi pour cet employé :
+                    les heures théoriques reposent sur la durée de journée par défaut,
+                    du lundi au vendredi.</span>
+                <?php endif; ?>
+            </div>
+        </div>
+        <div class="period">
+            <strong><?= htmlspecialchars($mois_label) ?></strong>
+        </div>
+    </div>
+
+    <!-- Tableau des jours -->
+    <table>
+        <thead>
+            <tr>
+                <th style="text-align:left;width:70px">Jour</th>
+                <th style="width:90px">Prévu</th>
+                <th>Entrée</th>
+                <th>Sortie</th>
+                <th>Entrée</th>
+                <th>Sortie</th>
+                <th>Total</th>
+                <th>Statut</th>
+            </tr>
+        </thead>
+        <tbody>
+        <?php foreach ($jours_data as $jr): ?>
+            <?php
+            // Le week-end n'est plus une catégorie : ce qui distingue une ligne,
+            // c'est d'être planifiée ou non. Un samedi travaillé s'affiche comme
+            // un lundi, un mercredi de repos comme un dimanche.
+            $tr_class = 'present';
+            if (!$jr['planifie'] && $jr['minutes'] == 0) $tr_class = 'weekend';
+            elseif ($jr['futur'])                        $tr_class = 'futur';
+            elseif ($jr['statut']==='absent')            $tr_class = 'absent';
+            elseif ($jr['statut']==='retard')            $tr_class = 'retard';
+
+            $statut_label = '';
+            if (!$jr['planifie'] && $jr['minutes'] == 0) $statut_label = 'Repos';
+            // Aligné sur la vue hebdomadaire : un jour planifié pas encore
+            // arrivé est une attente, pas une absence de donnée. Le tiret les
+            // rendait indiscernables.
+            elseif ($jr['futur'])                        $statut_label = 'À venir';
+            elseif ($jr['statut']==='absent')            $statut_label = 'Absent';
+            elseif ($jr['statut']==='retard')            $statut_label = '⚠ Retard';
+            elseif ($jr['statut']==='present')           $statut_label = '✓ Présent';
+            elseif ($jr['statut']==='partiel')           $statut_label = '~ Partiel';
+
+            $vide = (!$jr['planifie'] && $jr['minutes'] == 0) || $jr['futur'];
+            $c1 = isset($jr['reel'][0]) ? $jr['reel'][0] : ['in'=>'','out'=>''];
+            $c2 = isset($jr['reel'][1]) ? $jr['reel'][1] : ['in'=>'','out'=>''];
+            ?>
+            <tr class="<?= $tr_class ?>">
+                <td class="day-label"><?= htmlspecialchars($jr['label']) ?></td>
+                <td style="font-size:9px;color:#888;line-height:1.4">
+                    <?= implode('<br>', array_map('htmlspecialchars', $jr['prevu'])) ?>
+                    <?php if ($jr['scenario'] === 'DEGRADE' && $jr['planifie']): ?>
+                        <?php /* Ce jour-là l'atelier était basculé : les horaires affichés
+                                 sont ceux du planning « conditions anormales », et non du
+                                 planning normal. Sans ce repère, la ligne est incompréhensible. */ ?>
+                        <br><span style="color:#b45309;font-weight:700">cond. anormales</span>
+                    <?php endif; ?>
+                </td>
+                <td><?= $c1['in']  ?: ($vide ? '' : '—') ?></td>
+                <td><?= $c1['out'] ?: ($vide ? '' : '—') ?></td>
+                <td><?= $c2['in']  ?: '' ?></td>
+                <td><?= $c2['out'] ?: '' ?></td>
+                <td style="font-weight:<?= $jr['minutes']>0?'700':'400' ?>">
+                    <?= $jr['minutes']>0 ? dolipointage_format_duration($jr['minutes']) : ($vide ? '' : '—') ?>
+                    <?php if ($jr['heures_sup'] > 0): ?>
+                        <br><small style="color:#1565a8;font-weight:400">+<?= dolipointage_format_duration($jr['heures_sup']) ?></small>
+                    <?php endif; ?>
+                </td>
+                <td><?= $statut_label ?></td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody>
+        <tfoot>
+            <tr class="totals">
+                <td class="day-label">TOTAL</td>
+                <td colspan="5" style="text-align:right;font-size:10px">
+                    <?= $libelle_theorique ?> : <?= dolipointage_format_duration($total_theo) ?>
+                </td>
+                <td><?= dolipointage_format_duration($total_min) ?></td>
+                <td><?= $total_abs ?> abs. / <?= $total_ret ?> ret.</td>
+            </tr>
+        </tfoot>
+    </table>
+
+    <!-- Résumé -->
+    <div class="summary">
+        <div class="summary-box s-hours">
+            <div class="val"><?= dolipointage_format_duration($total_min) ?></div>
+            <div class="lbl">Heures travaillées</div>
+        </div>
+        <div class="summary-box s-absent">
+            <div class="val"><?= $total_abs ?></div>
+            <div class="lbl">Jour<?= $total_abs>1?'s':'' ?> d'absence</div>
+        </div>
+        <div class="summary-box s-retard">
+            <div class="val"><?= $total_ret ?></div>
+            <div class="lbl">Retard<?= $total_ret>1?'s':'' ?></div>
+        </div>
+        <div class="summary-box s-hsup">
+            <div class="val"><?= $total_hsup>0?'+'.dolipointage_format_duration($total_hsup):'0' ?></div>
+            <div class="lbl">Heures sup.</div>
+        </div>
+    </div>
+
+    <!-- Signatures -->
+    <div class="signatures">
+        <div class="sig-box">
+            <div class="sig-label">Signature de l'employé</div>
+            <div class="sig-line"></div>
+            <div style="font-size:10px;color:#888;margin-top:4px;"><?= htmlspecialchars($nom_employe) ?></div>
+        </div>
+        <div class="sig-box">
+            <div class="sig-label">Signature du responsable</div>
+            <div class="sig-line"></div>
+            <div style="font-size:10px;color:#888;margin-top:4px;"><?= htmlspecialchars($societe) ?></div>
+        </div>
+    </div>
+
+    <!-- Pied de page -->
+    <div class="footer-doc">
+        <?php
+        // Les jours calculés sous un scénario dégradé ne sont signalés que
+        // s'il y en a : sur un mois normal, cette ligne n'apparaît pas.
+        $nb_degrade = 0;
+        foreach ($jours_data as $jr) {
+            if ($jr['scenario'] === 'DEGRADE' && $jr['planifie']) { $nb_degrade++; }
+        }
+        if ($nb_degrade > 0) {
+            print '<div style="margin-bottom:6px;color:#b45309;">'
+                . $nb_degrade . ' journée' . ($nb_degrade > 1 ? 's' : '')
+                . ' calculée' . ($nb_degrade > 1 ? 's' : '')
+                . ' sur le planning « conditions anormales », l\'atelier ayant été basculé'
+                . ' ce' . ($nb_degrade > 1 ? 's' : '') . ' jour' . ($nb_degrade > 1 ? 's' : '') . '-là.</div>';
+        }
+        ?>
+        Document généré par DOLIPOINTAGE — DOLIEXPERT &nbsp;|&nbsp; <?= $generated ?>
+    </div>
+
+</div>
+
+<script>
+// Ouverture automatique de la boîte d'impression si paramètre autoprint
+<?php if (GETPOST('autoprint','int')): ?>
+window.addEventListener('load', function(){ window.print(); });
+<?php endif; ?>
+</script>
+</body>
+</html>
