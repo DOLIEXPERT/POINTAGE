@@ -303,17 +303,21 @@ print '</tr>';
 
 print '<tr class="oddeven">';
 print '<td>Heure vérification sorties manquantes</td>';
-print '<td><input type="time" name="DOLIPOINTAGE_HEURE_CRON" class="flat" value="' . dol_escape_htmltag($heure_cron) . '" style="width:120px">';
+print '<td><input type="time" name="DOLIPOINTAGE_HEURE_CRON" class="flat" value="' . dol_escape_htmltag($heure_cron) . '" style="width:120px"></td>';
+// Une seule explication, dans la troisième colonne comme sur toutes les autres
+// lignes de cet écran. Elle disait la même chose à deux endroits, la seconde
+// fois en plus court.
+//
 // Ce réglage sert à créer le travail planifié à la bonne heure. Une fois
-// celui-ci créé, c'est sa propre fiche qui commande : le dire évite de
-// chercher pourquoi un changement ici reste sans effet.
-print '<div class="opacitymedium" style="font-size:11px;margin-top:4px;max-width:520px;">'
-    . 'Heure de première exécution du travail planifié « DoliPointage — contrôle des sorties manquantes », '
-    . 'créé à l\'activation du module. Pour modifier sa programmation ensuite, passez par '
+// celui-ci créé, c'est sa propre fiche qui commande : le dire évite de chercher
+// pourquoi un changement ici reste sans effet.
+print '<td class="opacitymedium">'
+    . 'Heure de première exécution du travail planifié « DoliPointage — contrôle des sorties '
+    . 'manquantes », créé à l\'activation du module (défaut : 20:00). Pour modifier sa '
+    . 'programmation ensuite, passez par '
     . '<a href="' . DOL_URL_ROOT . '/cron/list.php">Outils d\'administration → Travaux planifiés</a>. '
     . 'Le contrôle ne s\'exécute que si une tâche cron de l\'hébergeur appelle Dolibarr.'
-    . '</div></td>';
-print '<td class="opacitymedium">Heure à laquelle le cron détecte automatiquement les sorties manquantes (défaut : 20:00)</td>';
+    . '</td>';
 print '</tr>';
 print '</table>';
 
