@@ -10,6 +10,7 @@ MenuPointageTableauBord=Tableau de bord
 MenuPointagePlanning=Planning hebdomadaire
 MenuPointagePlanningsPrev=Plannings prévisionnels
 MenuPointageConges=Congés & absences justifiées
+MenuPointageJustifications=Dépassements d'horaire
 MenuPointageListe=Liste des pointages
 MenuPointageQRCodes=Liens de pointage
 MenuPointageParametres=Paramètres

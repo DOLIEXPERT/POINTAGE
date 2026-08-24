@@ -82,6 +82,10 @@ if ($res_ev) {
 // ─────────────────────────────────────────────────────────────────────
 $dp_moteur = new DolipointageEvent($db);
 $recap     = $dp_moteur->getRecapMensuel($fk_user_target, $month, $year, $events_by_day);
+// Les explications déjà écrites pour ce mois. Le récapitulatif est le document
+// qui accompagne la paie : un dépassement qui y figure sans mention de son
+// motif oblige à rouvrir l'écran pour savoir s'il a été expliqué ou non.
+$justifs   = $dp_moteur->getJustificationsMois($fk_user_target, $month, $year);
 
 $jours_fr = ['','Lun','Mar','Mer','Jeu','Ven','Sam','Dim'];
 $mois_fr  = ['','janvier','février','mars','avril','mai','juin',
@@ -190,6 +194,8 @@ foreach ($recap['days'] as $date_d => $j) {
         'retard'    => $j['retard'],
         'scenario'  => $j['scenario'],
         'conge'     => $j['conge'],
+        'hsup_a_justifier' => !empty($j['hsup_justifiable']),
+        'hsup_explique'    => isset($justifs[$date_d]['HSUP']),
     ];
 }
 
@@ -257,6 +263,8 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
 .s-conge {border-color:#7e22ce;color:#7e22ce}
 .s-retard{border-color:#e65100;color:#e65100}
 .s-hsup  {border-color:#1565a8;color:#1565a8}
+.hsup-ok {color:#15803d;font-weight:400}
+.hsup-ko {color:#b45309;font-weight:700}
 /* Le solde est la seule case qui compare le réalisé au prévu : il se lit
    avant toutes les autres, d'où le contraste. */
 .s-solde-plus {border-color:#1E7A45;color:#1E7A45}
@@ -382,6 +390,15 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
                     <?= $jr['minutes']>0 ? dolipointage_format_duration($jr['minutes']) : ($vide ? '' : '—') ?>
                     <?php if ($jr['ecart_jour'] > 0): ?>
                         <br><small style="color:#1565a8;font-weight:400">+<?= dolipointage_format_duration($jr['ecart_jour']) ?></small>
+                        <?php /* La mention ne porte que sur les dépassements qui appellent
+                                 une explication : au-delà du seuil, et sur une journée dont
+                                 le planning est connu. Les autres n'ont rien à justifier,
+                                 et les marquer « non justifié » serait un reproche infondé. */ ?>
+                        <?php if ($jr['hsup_explique']): ?>
+                            <br><small class="hsup-ok">expliqué</small>
+                        <?php elseif ($jr['hsup_a_justifier']): ?>
+                            <br><small class="hsup-ko">non justifié</small>
+                        <?php endif; ?>
                     <?php elseif ($jr['ecart_jour'] < 0): ?>
                         <?php /* Le déficit s'affiche comme le dépassement : un décompte
                                  qui ne montrerait que les heures en plus serait partial. */ ?>

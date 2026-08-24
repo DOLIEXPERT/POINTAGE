@@ -144,6 +144,12 @@ $total_retards  = 0;
 // méthode ne relance aucune requête par jour.
 $dp_moteur = new DolipointageEvent($db);
 
+// Les justifications du mois, pour tous les employés à la fois. Une requête
+// par employé dans la boucle ci-dessous ferait un aller-retour par personne
+// pour une information qui tient dans un seul balayage d'index.
+$justifs_mois      = $dp_moteur->getJustificationsMoisTous($filter_month, $filter_year);
+$total_a_justifier = 0;
+
 foreach ($employees as $emp) {
     $uid = (int)$emp->rowid;
 
@@ -159,6 +165,18 @@ foreach ($employees as $emp) {
     // La durée théorique est la somme des journées PLANIFIÉES écoulées, et non
     // plus un forfait de 480 minutes multiplié par les jours ouvrés : elle suit
     // désormais le planning de chacun, samedi compris, jours de repos exclus.
+    // Dépassements au-delà du seuil que personne n'a encore expliqués. Seules
+    // comptent les journées où hsup_justifiable est vrai : une journée sans
+    // planning connu tombe sur l'horaire de repli, et réclamer une explication
+    // sur un écart mesuré contre un horaire supposé serait injuste.
+    $a_justifier = 0;
+    foreach ($recap['days'] as $ymd => $d) {
+        if (empty($d['hsup_justifiable'])) { continue; }
+        if (isset($justifs_mois[$uid][$ymd]['HSUP'])) { continue; }
+        $a_justifier++;
+    }
+    $total_a_justifier += $a_justifier;
+
     $minutes_theo = $recap['total_theorique'];
     $pct = ($minutes_theo > 0) ? (int)round(($recap['total_minutes'] / $minutes_theo) * 100) : 0;
 
@@ -170,6 +188,7 @@ foreach ($employees as $emp) {
         'h_sup'     => $recap['nb_heures_sup'],
         'pct'       => $pct,
         'theorique' => $minutes_theo,
+        'a_justifier' => $a_justifier,
     ];
 }
 
@@ -413,6 +432,10 @@ $kpis = [
     ['lbl'=>'Absences',      'val'=>$total_absences,                             'cls'=>$total_absences>0?'v-alert':'',        'note'=>'jours-employés'],
     ['lbl'=>'Retards',       'val'=>$total_retards,                              'cls'=>$total_retards>0?'v-warn':'',          'note'=>'ce mois'],
     ['lbl'=>'Anomalies',     'val'=>$nb_anomalies_mois,                          'cls'=>$nb_anomalies_mois>0?'v-warn':'',      'note'=>'à corriger'],
+    // « sans explication » et non « à justifier » : le compteur ne dit pas que
+    // ces heures sont dues, il dit que personne n'a encore écrit pourquoi elles
+    // ont été faites.
+    ['lbl'=>'Dépassements',  'val'=>$total_a_justifier,                          'cls'=>$total_a_justifier>0?'v-warn':'',      'note'=>'sans explication'],
 ];
 foreach ($kpis as $k) {
     print '<div class="dp-kpi">';
@@ -421,6 +444,15 @@ foreach ($kpis as $k) {
     print '<div class="dp-kpi-note">'.dol_escape_htmltag($k['note']).'</div>';
     print '</div>';
 }
+print '</div>';
+
+// Accès permanent à l'écran des dépassements, et pas seulement par le compteur
+// de la colonne : celui-ci disparaît quand tout est expliqué, or c'est
+// précisément l'état où l'on veut pouvoir relire ce qui a été écrit.
+print '<div style="margin:-6px 0 4px">';
+print '<a href="justifications.php?month='.$filter_month.'&year='.$filter_year.'"'
+    . ' class="butAction" style="font-size:13px;padding:6px 14px;margin:0">'
+    . 'Dépassements d\'horaire</a>';
 print '</div>';
 
 print '<div class="dp-divider"></div>';
@@ -486,12 +518,16 @@ if (!empty($stats_employes)) {
     print '<div class="dp-table-wrap">';
     print '<table class="dp-table">';
     print '<colgroup>';
-    print '<col style="width:28%"><col style="width:14%"><col style="width:11%">';
-    print '<col style="width:11%"><col style="width:16%"><col style="width:20%">';
+    print '<col style="width:24%"><col style="width:13%"><col style="width:10%">';
+    print '<col style="width:10%"><col style="width:11%"><col style="width:14%">';
+    print '<col style="width:18%">';
     print '</colgroup>';
     print '<thead><tr>';
     print '<th>Employé</th><th class="r">Heures</th><th class="c">Absences</th>';
-    print '<th class="c">Retards</th><th>Progression</th><th class="r">Actions</th>';
+    print '<th class="c">Retards</th>';
+    print '<th class="c" title="Journées dépassant l\'horaire prévu de plus que le seuil,'
+        . ' pour lesquelles aucune explication n\'a encore été écrite">Dépassements</th>';
+    print '<th>Progression</th><th class="r">Actions</th>';
     print '</tr></thead><tbody>';
 
     foreach ($stats_employes as $uid => $s) {
@@ -514,6 +550,15 @@ print '<td><div class="dp-emp-cell">'
         print '<td class="r '.$h_cls.'">'.dolipointage_format_duration($s['minutes']).'</td>';
         print '<td class="c '.$ab_cls.'">'.$s['absences'].'</td>';
         print '<td class="c '.$rt_cls.'">'.$s['retards'].'</td>';
+        $dj_cls = ($s['a_justifier'] > 0) ? 'dp-val-warn' : 'dp-val-muted';
+        print '<td class="c '.$dj_cls.'">';
+        if ($s['a_justifier'] > 0 && $user->hasRight('dolipointage', 'consulter_tous')) {
+            print '<a href="justifications.php?fk_user='.$uid.'&month='.$filter_month
+                . '&year='.$filter_year.'" title="Voir ces journées">'.$s['a_justifier'].'</a>';
+        } else {
+            print $s['a_justifier'];
+        }
+        print '</td>';
 $bar_color = '#16a34a';
 $bar_width = min($pct, 100);
 print '<td><div class="dp-bar-wrap"><div class="dp-bar-bg"><div class="dp-bar-fg" style="width:'.$bar_width.'%;background:'.$bar_color.'"></div></div><span class="dp-bar-pct" style="color:'.($pct>100?'#16a34a':'#bbb').'">'.$pct.'%</span></div></td>';

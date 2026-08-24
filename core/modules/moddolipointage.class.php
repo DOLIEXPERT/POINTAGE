@@ -375,6 +375,25 @@ class modDolipointage extends DolibarrModules
             'user'     => 0,
         ];
 
+        // Les depassements d'horaire, cote responsable. Sous 'consulter_tous'
+        // et non 'corriger' : l'ecran se lit sans pouvoir y ecrire, et un chef
+        // d'equipe qui consulte sans corriger doit pouvoir savoir ce qui a ete
+        // explique.
+        $this->menu[$r++] = [
+            'fk_menu'  => 'fk_mainmenu=dolipointage',
+            'type'     => 'left',
+            'titre'    => 'MenuPointageJustifications',
+            'mainmenu' => 'dolipointage',
+            'leftmenu' => 'dolipointage_justifications',
+            'url'      => '/dolipointage/pointage/justifications.php',
+            'langs'    => 'dolipointage@dolipointage',
+            'position' => 26,
+            'enabled'  => 'isModEnabled("dolipointage")',
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
+            'target'   => '',
+            'user'     => 0,
+        ];
+
         $this->menu[$r++] = [
             'fk_menu'  => 'fk_mainmenu=dolipointage',
             'type'     => 'left',
