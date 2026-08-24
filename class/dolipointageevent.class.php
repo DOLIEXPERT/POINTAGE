@@ -2195,6 +2195,57 @@ class DolipointageEvent
     }
 
     /**
+     * Les justifications d'un mois pour TOUS les employés, en une requête.
+     *
+     * Le tableau de bord et l'écran du responsable balaient une dizaine
+     * d'employés : une requête par personne ferait dix allers-retours pour une
+     * information qui tient dans un seul balayage d'index.
+     *
+     * @param  int $month 1-12
+     * @param  int $year  Année
+     * @return array      [ fk_user => [ 'Y-m-d' => [ 'HSUP' => [...] ] ] ]
+     */
+    public function getJustificationsMoisTous($month, $year)
+    {
+        global $conf;
+
+        $debut = sprintf('%04d-%02d-01', $year, $month);
+        $fin   = date('Y-m-t', mktime(0, 0, 0, $month, 1, $year));
+
+        $sql = "SELECT j.rowid, j.fk_user, j.date_jour, j.type, j.minutes_constatees,"
+            . " j.seuil_applique, COUNT(m.rowid) AS nb_msg,"
+            . " SUM(CASE WHEN m.origine = 'EMPLOYE' THEN 1 ELSE 0 END) AS nb_employe"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_justification j"
+            . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_justification_msg m"
+            . "   ON m.fk_justification = j.rowid"
+            . " WHERE j.entity = " . (int) $conf->entity
+            . " AND j.date_jour BETWEEN '" . $this->db->escape($debut) . "'"
+            . "   AND '" . $this->db->escape($fin) . "'"
+            . " GROUP BY j.rowid, j.fk_user, j.date_jour, j.type, j.minutes_constatees, j.seuil_applique"
+            . " ORDER BY j.fk_user, j.date_jour ASC";
+
+        $out = [];
+        $res = $this->db->query($sql);
+        if ($res) {
+            while ($obj = $this->db->fetch_object($res)) {
+                $out[(int) $obj->fk_user][substr($obj->date_jour, 0, 10)][$obj->type] = [
+                    'rowid'      => (int) $obj->rowid,
+                    'minutes'    => (int) $obj->minutes_constatees,
+                    'seuil'      => (int) $obj->seuil_applique,
+                    'nb_msg'     => (int) $obj->nb_msg,
+                    // Distingue « expliqué par l'intéressé » de « rapporté par
+                    // le responsable » : les deux ne valent pas la même chose
+                    // devant une contestation de paie.
+                    'par_employe' => ((int) $obj->nb_employe > 0),
+                ];
+            }
+            $this->db->free($res);
+        }
+
+        return $out;
+    }
+
+    /**
      * Le fil d'une justification, dans l'ordre.
      *
      * Ordonné par rowid : c'est lui qui porte l'ordre, il n'y a pas de colonne

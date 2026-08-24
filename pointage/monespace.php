@@ -488,7 +488,11 @@ if ($premier !== '' && $mois_ouvert) {
     // de la fenêtre : tout ce dont meFil a besoin est déjà dans le document.
     // Un écouteur 'load' ne se déclenchait pas — l'événement avait déjà eu lieu
     // au moment où il s'enregistrait, et la fenêtre ne s'ouvrait jamais.
-    print "meFil('" . $premier . "');\n";
+    // Le saut de ligne d'ouverture n'est pas décoratif : PHP retire le retour
+    // chariot qui précède le marqueur de fin d'un heredoc, et l'appel se collait
+    // donc à la fin de la ligne de commentaire précédente — il était commenté,
+    // et ne s'exécutait pas.
+    print PHP_EOL . "meFil('" . $premier . "');" . PHP_EOL;
 }
 print "</script>";
 
