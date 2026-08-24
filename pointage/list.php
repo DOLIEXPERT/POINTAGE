@@ -432,7 +432,12 @@ print '</td>';
         }
         if (!$ev->deleted && !$ev->corrected && $user->hasRight('dolipointage', 'corriger')) {
             print '<a href="#" class="butAction" style="font-size:12px;padding:4px 8px;"'
-                . ' onclick="openCorrection(' . $ev->rowid . ',\'' . dol_escape_js(dol_print_date($ts, 'dayrfc')) . '\','
+                // Horodatage COMPLET du pointage corrigé, pas la seule date :
+                // le champ était pré-rempli avec l'heure du navigateur, si bien
+                // que corriger un motif sans toucher au champ déplaçait le
+                // pointage à l'heure du clic, en silence. Relevé le 24/08/2026.
+                . ' onclick="openCorrection(' . $ev->rowid . ',\''
+                . dol_escape_js(dol_print_date($ts, '%Y-%m-%d') . 'T' . dol_print_date($ts, '%H:%M')) . '\','
                 . '\'' . $ev->type_pointage . '\','
                 . '\'' . dol_escape_js($nom) . '\'); return false;">'
                 . 'Corriger</a>';
@@ -543,11 +548,10 @@ function openCorrection(id, date, type, nom) {
     document.getElementById('modal-eventid').value = id;
     document.getElementById('modal-title').textContent = 'Corriger le pointage de ' + nom;
     document.getElementById('modal-type').value = type;
-    // Pré-remplit la date/heure avec la date du filtre + heure courante
-    var now = new Date();
-    var h = String(now.getHours()).padStart(2,'0');
-    var m = String(now.getMinutes()).padStart(2,'0');
-    document.getElementById('modal-dt').value = date + 'T' + h + ':' + m;
+    // Horodatage du pointage corrigé, transmis complet par le serveur. Ne
+    // JAMAIS y substituer l'heure du navigateur : corriger un motif se ferait
+    // alors au prix d'un déplacement silencieux du pointage.
+    document.getElementById('modal-dt').value = date;
     document.getElementById('modal-motif').value = '';
     var modal = document.getElementById('modal-correction');
     modal.style.display = 'flex';
