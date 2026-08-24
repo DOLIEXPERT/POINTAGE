@@ -2105,4 +2105,210 @@ class DolipointageEvent
         $this->db->free($res_emp);
         return $nb;
     }
+
+    // ─────────────────────────────────────────────────────────────────
+    // JUSTIFICATION DES ÉCARTS
+    // ─────────────────────────────────────────────────────────────────
+
+    /**
+     * La justification d'une journée, si elle existe.
+     *
+     * @param  int    $fk_user ID utilisateur
+     * @param  string $date    'Y-m-d'
+     * @param  string $type    'HSUP' ou 'RETARD'
+     * @return array|null      Ligne, ou null
+     */
+    public function getJustification($fk_user, $date, $type = 'HSUP')
+    {
+        global $conf;
+
+        $sql = "SELECT rowid, minutes_constatees, seuil_applique, date_creation"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_justification"
+            . " WHERE entity = " . (int) $conf->entity
+            . " AND fk_user = " . (int) $fk_user
+            . " AND date_jour = '" . $this->db->escape($date) . "'"
+            . " AND type = '" . $this->db->escape($type) . "'"
+            . " LIMIT 1";
+
+        $res = $this->db->query($sql);
+        if (!$res || $this->db->num_rows($res) === 0) {
+            if ($res) { $this->db->free($res); }
+            return null;
+        }
+        $obj = $this->db->fetch_object($res);
+        $this->db->free($res);
+
+        return [
+            'rowid'              => (int) $obj->rowid,
+            'minutes_constatees' => (int) $obj->minutes_constatees,
+            'seuil_applique'     => (int) $obj->seuil_applique,
+            'date_creation'      => $obj->date_creation,
+        ];
+    }
+
+    /**
+     * Les justifications d'un mois, indexées par date puis par type, avec le
+     * nombre d'entrées de leur fil.
+     *
+     * Une seule requête pour tout le mois : l'écran affiche une ligne par jour
+     * et interrogerait sinon la base trente fois.
+     *
+     * @param  int $fk_user ID utilisateur
+     * @param  int $month   1-12
+     * @param  int $year    Année
+     * @return array        [ 'Y-m-d' => [ 'HSUP' => [...] ] ]
+     */
+    public function getJustificationsMois($fk_user, $month, $year)
+    {
+        global $conf;
+
+        $debut = sprintf('%04d-%02d-01', $year, $month);
+        $fin   = date('Y-m-t', mktime(0, 0, 0, $month, 1, $year));
+
+        $sql = "SELECT j.rowid, j.date_jour, j.type, j.minutes_constatees,"
+            . " j.seuil_applique, COUNT(m.rowid) AS nb_msg"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_justification j"
+            . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_justification_msg m"
+            . "   ON m.fk_justification = j.rowid"
+            . " WHERE j.entity = " . (int) $conf->entity
+            . " AND j.fk_user = " . (int) $fk_user
+            . " AND j.date_jour BETWEEN '" . $this->db->escape($debut) . "'"
+            . "   AND '" . $this->db->escape($fin) . "'"
+            . " GROUP BY j.rowid, j.date_jour, j.type, j.minutes_constatees, j.seuil_applique"
+            . " ORDER BY j.date_jour ASC";
+
+        $out = [];
+        $res = $this->db->query($sql);
+        if ($res) {
+            while ($obj = $this->db->fetch_object($res)) {
+                $out[substr($obj->date_jour, 0, 10)][$obj->type] = [
+                    'rowid'   => (int) $obj->rowid,
+                    'minutes' => (int) $obj->minutes_constatees,
+                    'seuil'   => (int) $obj->seuil_applique,
+                    'nb_msg'  => (int) $obj->nb_msg,
+                ];
+            }
+            $this->db->free($res);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Le fil d'une justification, dans l'ordre.
+     *
+     * Ordonné par rowid : c'est lui qui porte l'ordre, il n'y a pas de colonne
+     * dédiée et il n'en faut pas.
+     *
+     * @param  int $fk_justification ID de la justification
+     * @return array                 Entrées du fil
+     */
+    public function getFil($fk_justification)
+    {
+        global $conf;
+
+        $sql = "SELECT m.rowid, m.texte, m.origine, m.fk_cree_par,"
+            . " m.date_creation, m.tms, u.firstname, u.lastname, u.login"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_justification_msg m"
+            . " LEFT JOIN " . MAIN_DB_PREFIX . "user u ON u.rowid = m.fk_cree_par"
+            . " WHERE m.entity = " . (int) $conf->entity
+            . " AND m.fk_justification = " . (int) $fk_justification
+            . " ORDER BY m.rowid ASC";
+
+        $out = [];
+        $res = $this->db->query($sql);
+        if ($res) {
+            while ($obj = $this->db->fetch_object($res)) {
+                $nom = trim($obj->firstname . ' ' . $obj->lastname);
+                $out[] = [
+                    'rowid'         => (int) $obj->rowid,
+                    'texte'         => $obj->texte,
+                    'origine'       => $obj->origine,
+                    'auteur'        => ($nom !== '') ? $nom : (string) $obj->login,
+                    'date_creation' => $obj->date_creation,
+                    // tms différent de date_creation = ligne retouchée en base.
+                    // L'application n'offre aucune modification : c'est la seule
+                    // chose qui révélerait une intervention par une autre voie.
+                    'retouche'      => ($obj->tms !== null && $obj->date_creation !== null
+                        && substr((string) $obj->tms, 0, 19) !== substr((string) $obj->date_creation, 0, 19)),
+                ];
+            }
+            $this->db->free($res);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Ouvre une justification si elle n'existe pas, et lui ajoute une entrée.
+     *
+     * L'écart et le seuil sont FIGÉS à l'ouverture et ne sont jamais remis à
+     * jour : c'est tout l'intérêt de cette table. Une justification relue des
+     * mois plus tard doit continuer d'expliquer le chiffre qu'elle expliquait,
+     * même si le planning a changé depuis.
+     *
+     * @param  int    $fk_user Employé concerné
+     * @param  string $date    'Y-m-d'
+     * @param  string $type    'HSUP' ou 'RETARD'
+     * @param  int    $minutes Écart constaté, en minutes
+     * @param  int    $seuil   Seuil en vigueur, en minutes
+     * @param  string $texte   L'explication
+     * @param  string $origine 'EMPLOYE' ou 'RESPONSABLE'
+     * @param  int    $auteur  ID de qui écrit
+     * @return int             rowid de la justification, ou -1
+     */
+    public function justifier($fk_user, $date, $type, $minutes, $seuil, $texte, $origine, $auteur)
+    {
+        global $conf;
+
+        $texte = trim((string) $texte);
+        if ($texte === '') {
+            $this->error = 'Le motif est obligatoire.';
+            return -1;
+        }
+        if (!in_array($type, ['HSUP', 'RETARD'], true)
+            || !in_array($origine, ['EMPLOYE', 'RESPONSABLE'], true)) {
+            $this->error = 'Type ou origine invalide.';
+            return -1;
+        }
+
+        $this->db->begin();
+
+        $existante = $this->getJustification($fk_user, $date, $type);
+
+        if ($existante === null) {
+            $sql = "INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_justification"
+                . " (entity, fk_user, date_jour, type, minutes_constatees,"
+                . "  seuil_applique, date_creation)"
+                . " VALUES (" . (int) $conf->entity . ", " . (int) $fk_user . ","
+                . " '" . $this->db->escape($date) . "', '" . $this->db->escape($type) . "',"
+                . " " . (int) $minutes . ", " . (int) $seuil . ","
+                . " '" . $this->db->idate(dol_now()) . "')";
+
+            if (!$this->db->query($sql)) {
+                $this->error = $this->db->lasterror();
+                $this->db->rollback();
+                return -1;
+            }
+            $id = (int) $this->db->last_insert_id(MAIN_DB_PREFIX . 'dolipointage_justification');
+        } else {
+            $id = $existante['rowid'];
+        }
+
+        $sql_msg = "INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_justification_msg"
+            . " (entity, fk_justification, texte, origine, fk_cree_par, date_creation)"
+            . " VALUES (" . (int) $conf->entity . ", " . $id . ","
+            . " '" . $this->db->escape($texte) . "', '" . $this->db->escape($origine) . "',"
+            . " " . (int) $auteur . ", '" . $this->db->idate(dol_now()) . "')";
+
+        if (!$this->db->query($sql_msg)) {
+            $this->error = $this->db->lasterror();
+            $this->db->rollback();
+            return -1;
+        }
+
+        $this->db->commit();
+
+        return $id;
+    }
 }

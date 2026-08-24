@@ -568,3 +568,73 @@ function dolipointage_scenario_actif($db, $fk_user = 0, $date = null, $entity = 
 
     return ($retenu !== null) ? $retenu['scenario'] : 'NORMAL';
 }
+
+/**
+ * Le mois de cette date est-il encore ouvert à l'écriture pour un salarié ?
+ *
+ * Règle arrêtée le 20/08/2026 : le mois en cours est ouvert, les mois passés
+ * sont figés. Sans marqueur, sans case à cocher, sans action à déclencher —
+ * le 1er du mois, le mois précédent se ferme de lui-même.
+ *
+ * Avec un délai de grâce, sans lequel la règle serait inapplicable : un
+ * dépassement du 31 ne serait justifiable que si le salarié ouvrait son espace
+ * le 31 même. La paie, elle, se clôture quelques jours après la fin du mois.
+ *
+ * Cette fonction est volontairement partagée : la même règle s'appliquera à la
+ * suppression d'un pointage (§4.11 du reste-à-faire), et deux implémentations
+ * de la même règle finiraient par diverger.
+ *
+ * Le gel ne concerne QUE le salarié. Le responsable écrit sur n'importe quel
+ * mois : lui interdire d'expliquer alors qu'il peut modifier le pointage
+ * lui-même serait incohérent.
+ *
+ * @param  string $date Date 'Y-m-d' de la journée concernée
+ * @return bool         true si un salarié peut encore y écrire
+ */
+function dolipointage_mois_ouvert($date)
+{
+    $jour = substr((string) $date, 0, 10);
+    if ($jour === '') {
+        return false;
+    }
+
+    $mois_du_jour = substr($jour, 0, 7);
+    $mois_courant = dol_print_date(dol_now(), '%Y-%m');
+
+    // Mois en cours, ou postérieur : ouvert.
+    if ($mois_du_jour >= $mois_courant) {
+        return true;
+    }
+
+    // Mois précédent : ouvert tant qu'on est dans le délai de grâce.
+    $mois_precedent = dol_print_date(dol_time_plus_duree(dol_now(), -1, 'm'), '%Y-%m');
+    if ($mois_du_jour === $mois_precedent) {
+        $grace = getDolGlobalInt('DOLIPOINTAGE_HSUP_JOURS_GRACE', 5);
+
+        return ((int) dol_print_date(dol_now(), '%d')) <= $grace;
+    }
+
+    return false;
+}
+
+/**
+ * Libellé expliquant pourquoi une journée n'est plus justifiable.
+ *
+ * Un bouton désactivé sans raison affichée est une impasse : le salarié ne sait
+ * pas s'il s'agit d'un défaut ou d'une règle.
+ *
+ * @param  string $date Date 'Y-m-d'
+ * @return string       Phrase courte, vide si le mois est ouvert
+ */
+function dolipointage_motif_mois_ferme($date)
+{
+    if (dolipointage_mois_ouvert($date)) {
+        return '';
+    }
+
+    $grace = getDolGlobalInt('DOLIPOINTAGE_HSUP_JOURS_GRACE', 5);
+
+    return 'Ce mois est clos. Les justifications se saisissent jusqu\'au '
+        . $grace . ' du mois suivant. Voyez votre responsable, qui peut encore '
+        . 'saisir pour vous.';
+}

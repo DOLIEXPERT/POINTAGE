@@ -49,6 +49,64 @@ $date_start = sprintf('%04d-%02d-01', $year, $month);
 $date_end   = date('Y-m-t', mktime(0, 0, 0, $month, 1, $year));
 
 // ─────────────────────────────────────────────────────────────────────
+// SAISIE D'UNE EXPLICATION
+//
+// Trois choses ne viennent JAMAIS du formulaire :
+//   * l'employé concerné — c'est $user->id, comme partout sur cet écran ;
+//   * l'écart constaté et le seuil — recalculés côté serveur au moment de
+//     l'enregistrement. Les accepter du POST permettrait de figer n'importe
+//     quel chiffre dans une ligne destinée à la paie ;
+//   * l'origine — un salarié qui écrit ici écrit en EMPLOYE, point.
+// ─────────────────────────────────────────────────────────────────────
+$action = GETPOST('action', 'aZ09');
+
+if ($action === 'justifier') {
+    $jour  = GETPOST('jour',  'alpha');
+    $texte = GETPOST('texte', 'alphanohtml');
+
+    $moteur_w = new DolipointageEvent($db);
+    $erreur   = '';
+
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $jour)) {
+        $erreur = 'Date invalide.';
+    } elseif (!dolipointage_mois_ouvert($jour)) {
+        $erreur = dolipointage_motif_mois_ferme($jour);
+    } else {
+        $calc  = $moteur_w->getJourneeCalcul($fk_user, $jour);
+        $deja  = $moteur_w->getJustification($fk_user, $jour, 'HSUP');
+
+        // Une journée qui n'appelle pas de justification n'en reçoit pas : sans
+        // ce test, un POST forgé créerait des lignes sur n'importe quel jour.
+        if (empty($calc['hsup_justifiable']) && $deja === null) {
+            $erreur = 'Cette journée n\'appelle pas de justification.';
+        } else {
+            $res_j = $moteur_w->justifier(
+                $fk_user,
+                $jour,
+                'HSUP',
+                (int) $calc['heures_sup'],
+                $moteur_w->seuilHsup($fk_user),
+                $texte,
+                'EMPLOYE',
+                (int) $user->id
+            );
+            if ($res_j > 0) {
+                setEventMessages('Votre explication a été enregistrée.', null, 'mesgs');
+            } else {
+                $erreur = $moteur_w->error;
+            }
+        }
+    }
+
+    if ($erreur !== '') {
+        setEventMessages($erreur, null, 'errors');
+    }
+
+    header('Location: ' . $_SERVER['PHP_SELF'] . '?month=' . $month . '&year=' . $year);
+    exit;
+}
+
+// ─────────────────────────────────────────────────────────────────────
 // DONNÉES
 // ─────────────────────────────────────────────────────────────────────
 $sql_ev = "SELECT e.type_pointage, e.section, e.pointage_dt,"
@@ -87,11 +145,29 @@ foreach ($recap['days'] as $j) {
     if ($j['source'] === 'repli') { $sur_repli = true; break; }
 }
 
-// Journées appelant une justification. Le décompte sert au bandeau ; la
-// saisie viendra avec le lot suivant.
+// Les justifications déjà saisies sur le mois, en une requête.
+$justifs = $moteur->getJustificationsMois($fk_user, $month, $year);
+
+// Journées appelant une justification et n'en ayant pas encore.
 $a_justifier = [];
 foreach ($recap['days'] as $ymd => $j) {
-    if (!empty($j['hsup_justifiable'])) { $a_justifier[$ymd] = $j; }
+    if (!empty($j['hsup_justifiable']) && empty($justifs[$ymd]['HSUP'])) {
+        $a_justifier[$ymd] = $j;
+    }
+}
+
+// Le mois est-il encore ouvert à la saisie ? La règle porte sur la journée ;
+// toutes celles d'un même mois donnent le même verdict, on l'évalue une fois.
+$mois_ouvert = dolipointage_mois_ouvert($date_start);
+$motif_ferme = dolipointage_motif_mois_ferme($date_start);
+
+// Les fils, pour l'affichage. Peu de justifications par mois : une requête
+// chacune reste raisonnable, et évite de charger tous les fils de l'année.
+$fils = [];
+foreach ($justifs as $ymd => $par_type) {
+    if (!empty($par_type['HSUP'])) {
+        $fils[$ymd] = $moteur->getFil($par_type['HSUP']['rowid']);
+    }
 }
 
 $mois_fr = [1=>'Janvier',2=>'Février',3=>'Mars',4=>'Avril',5=>'Mai',6=>'Juin',
@@ -155,10 +231,14 @@ if (!empty($a_justifier)) {
     $n = count($a_justifier);
     print '<div class="me-note"><b>' . $n . ' journée' . ($n > 1 ? 's' : '')
         . ' dépasse' . ($n > 1 ? 'nt' : '') . ' votre horaire prévu de plus de '
-        . $seuil . ' minutes.</b> '
-        . ($n > 1 ? 'Elles sont signalées' : 'Elle est signalée') . ' ci-dessous. '
-        . 'La saisie de la raison sera disponible prochainement — cet écran ne permet '
-        . 'pour l\'instant que la consultation.</div>';
+        . $seuil . ' minutes.</b> ';
+    if ($mois_ouvert) {
+        print ($n > 1 ? 'Elles sont signalées' : 'Elle est signalée') . ' ci-dessous : '
+            . 'indiquez la raison en cliquant sur <b>Expliquer</b>.';
+    } else {
+        print dol_escape_htmltag($motif_ferme);
+    }
+    print '</div>';
 }
 
 // ── Bandeau : pas de planning saisi ───────────────────────────────────
@@ -232,7 +312,20 @@ foreach ($recap['days'] as $ymd => $j) {
     // Espace insécable : sans elle le marqueur colle au quantième, la marge CSS
     // ne suffisant pas toujours selon le thème. Même correctif que pour le
     // marqueur « horaires par planning » de Paramètres employés.
-    if (!empty($j['hsup_justifiable'])) { print '&nbsp;<span class="me-flag">à justifier</span>'; }
+    $ja = isset($justifs[$ymd]['HSUP']) ? $justifs[$ymd]['HSUP'] : null;
+
+    if ($ja !== null) {
+        print '&nbsp;<a href="#" class="me-flag me-ok" onclick="meFil(\'' . $ymd . '\'); return false;">'
+            . 'expliqué' . ($ja['nb_msg'] > 1 ? ' (' . (int) $ja['nb_msg'] . ')' : '') . '</a>';
+    } elseif (!empty($j['hsup_justifiable'])) {
+        if ($mois_ouvert) {
+            print '&nbsp;<a href="#" class="me-flag" onclick="meFil(\'' . $ymd . '\'); return false;">à expliquer</a>';
+        } else {
+            // Bouton inerte plutôt qu'absent : sans lui, le salarié ne saurait
+            // pas s'il s'agit d'un défaut ou d'une règle.
+            print '&nbsp;<span class="me-flag me-off" title="' . dol_escape_htmltag($motif_ferme) . '">mois clos</span>';
+        }
+    }
     print '</td>';
 
     print '<td><span class="me-prevu">' . implode('<br>', array_map('dol_escape_htmltag', $prevu));
@@ -271,6 +364,129 @@ print '<br><div class="opacitymedium" style="font-size:11px">'
     . 'Ces chiffres sont ceux de votre récapitulatif mensuel. '
     . 'Une erreur ? Signalez-la à votre responsable, qui peut corriger un pointage.'
     . '</div>';
+
+// ─────────────────────────────────────────────────────────────────────
+// FENÊTRE D'EXPLICATION
+//
+// Une seule fenêtre, alimentée par un jeu de données préparé côté serveur.
+// Le fil est écrit ici plutôt que chargé en Ajax : il y a au plus quelques
+// justifications par mois, et une page qui se suffit à elle-même est plus
+// simple à vérifier qu'un aller-retour de plus.
+// ─────────────────────────────────────────────────────────────────────
+$jeu = [];
+foreach ($recap['days'] as $ymd => $j) {
+    $ja  = isset($justifs[$ymd]['HSUP']) ? $justifs[$ymd]['HSUP'] : null;
+    if ($ja === null && empty($j['hsup_justifiable'])) { continue; }
+
+    $lignes_fil = '';
+    if ($ja !== null && !empty($fils[$ymd])) {
+        foreach ($fils[$ymd] as $m) {
+            $qui = ($m['origine'] === 'EMPLOYE') ? 'Vous' : dol_escape_htmltag($m['auteur']) . ' — responsable';
+            $lignes_fil .= '<div class="me-msg">'
+                . '<div class="me-msg-h">' . $qui . ' · '
+                . dol_print_date($db->jdate($m['date_creation']), 'dayhour')
+                . ($m['retouche'] ? ' <span style="color:#c0392b" title="Cette entrée a été modifiée en base après sa création">· modifiée</span>' : '')
+                . '</div>'
+                . '<div>' . nl2br(dol_escape_htmltag($m['texte'])) . '</div>'
+                . '</div>';
+        }
+    }
+
+    $jeu[$ymd] = [
+        'titre'   => $jours_fr[(int) date('N', strtotime($ymd))] . ' ' . date('d/m/Y', strtotime($ymd)),
+        'ecart'   => ($ja !== null)
+            ? dolipointage_format_duration($ja['minutes'])
+            : dolipointage_format_duration((int) $j['heures_sup']),
+        'fige'    => ($ja !== null),
+        'fil'     => $lignes_fil,
+        'ouvert'  => $mois_ouvert ? 1 : 0,
+    ];
+}
+
+print <<<CSS2
+<style>
+.me-flag.me-ok{background:#e8f5ee;color:#1E7A45;border-color:#bfe3cd;text-decoration:none}
+.me-flag.me-off{background:#f3f4f6;color:#9ca3af;border-color:#e5e7eb;cursor:not-allowed}
+a.me-flag{text-decoration:none}
+#me-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;
+          align-items:center;justify-content:center}
+#me-modal .bx{background:#fff;border-radius:10px;padding:22px 26px;max-width:560px;width:92%;
+              max-height:82vh;overflow:auto;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+#me-modal h3{margin:0 0 4px;font-size:16px;color:#1B3A6B}
+.me-ec{font-size:13px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;
+       border-radius:6px;padding:7px 11px;margin:10px 0 14px}
+.me-msg{border-left:3px solid #d7dee8;padding:6px 0 6px 10px;margin-bottom:10px}
+.me-msg-h{font-size:11px;color:#6b7280;margin-bottom:2px}
+#me-modal textarea{width:100%;min-height:90px;font-family:inherit;font-size:13px;padding:8px}
+</style>
+CSS2;
+
+print '<div id="me-modal"><div class="bx">';
+print '<h3 id="me-titre"></h3>';
+print '<div class="me-ec" id="me-ecart"></div>';
+print '<div id="me-fil"></div>';
+print '<form method="POST" action="' . $_SERVER['PHP_SELF'] . '" id="me-form">';
+print '<input type="hidden" name="token" value="' . newToken() . '">';
+print '<input type="hidden" name="action" value="justifier">';
+print '<input type="hidden" name="month" value="' . $month . '">';
+print '<input type="hidden" name="year"  value="' . $year . '">';
+print '<input type="hidden" name="jour"  id="me-jour" value="">';
+print '<div id="me-saisie">';
+print '<label style="font-size:12px;font-weight:600" for="me-texte">Votre explication</label>';
+print '<textarea name="texte" id="me-texte" maxlength="500" placeholder="Ex. : intervention urgente sur un véhicule client"></textarea>';
+print '</div>';
+print '<div style="margin-top:14px;text-align:right">';
+print '<button type="button" class="button button-cancel" onclick="meClose()">Fermer</button> ';
+print '<button type="submit" class="button button-save" id="me-envoi">Enregistrer</button>';
+print '</div>';
+print '</form>';
+print '</div></div>';
+
+$jeu_json = json_encode($jeu, JSON_UNESCAPED_UNICODE);
+
+print <<<JS
+<script>
+var meData = {$jeu_json};
+
+function meFil(ymd) {
+    var d = meData[ymd];
+    if (!d) { return; }
+    document.getElementById('me-titre').textContent = d.titre;
+    document.getElementById('me-ecart').innerHTML =
+        (d.fige
+            ? 'Dépassement constaté : <b>' + d.ecart + '</b> — figé au moment de votre explication.'
+            : 'Dépassement constaté : <b>' + d.ecart + '</b>.');
+    document.getElementById('me-fil').innerHTML = d.fil || '';
+    document.getElementById('me-jour').value = ymd;
+    document.getElementById('me-texte').value = '';
+    // Mois clos : on montre le fil, on ne propose pas d'écrire.
+    document.getElementById('me-saisie').style.display = d.ouvert ? '' : 'none';
+    document.getElementById('me-envoi').style.display  = d.ouvert ? '' : 'none';
+    document.getElementById('me-modal').style.display  = 'flex';
+    if (d.ouvert) { setTimeout(function(){ document.getElementById('me-texte').focus(); }, 80); }
+}
+
+function meClose() { document.getElementById('me-modal').style.display = 'none'; }
+
+document.getElementById('me-form').addEventListener('submit', function (e) {
+    if (!document.getElementById('me-texte').value.trim()) {
+        e.preventDefault();
+        alert("L'explication est obligatoire.");
+    }
+});
+
+// La fenêtre s'ouvre d'elle-même sur la première journée non expliquée : c'est
+// le déclenchement retenu le 20/08, à l'ouverture de l'espace et non à la
+// connexion — un trigger USER_LOGIN se serait exécuté pour tous les
+// utilisateurs de l'instance, à chaque connexion.
+JS;
+
+$premier = '';
+foreach ($a_justifier as $ymd => $j) { $premier = $ymd; break; }
+if ($premier !== '' && $mois_ouvert) {
+    print "window.addEventListener('load', function(){ meFil('" . $premier . "'); });\n";
+}
+print "</script>";
 
 llxFooter();
 $db->close();
