@@ -1,0 +1,272 @@
+<?php
+/* Copyright (C) 2026 DOLIEXPERT
+ * DOLIPOINTAGE — Espace personnel du salarié
+ *
+ * Le salarié y voit SON mois : ses horaires prévus, ses pointages, son solde.
+ * C'est le document qui part en paie, et c'est celui qu'il doit pouvoir
+ * vérifier avant qu'il ne parte.
+ *
+ * RÈGLE D'ISOLATION — la seule qui compte sur cet écran
+ *
+ * Cette page ne lit AUCUN paramètre d'identité. Pas de fk_user, pas de
+ * filter_user, rien. L'employé affiché est $user->id, point.
+ *
+ * Ce n'est pas la même chose que « filtrer le paramètre » : un paramètre qu'on
+ * ne lit pas ne peut pas être forcé. Six écrans de ce module acceptent
+ * ?fk_user= sans contrôle d'appartenance — c'est correct tant qu'ils sont
+ * réservés aux responsables, et c'est précisément pourquoi cet écran-ci est un
+ * fichier séparé plutôt qu'un mode de recap.php.
+ *
+ * Le mois et l'année, eux, sont des paramètres légitimes : ils ne désignent
+ * personne.
+ */
+
+$res = 0;
+if (!$res && file_exists('../main.inc.php'))          { $res = @include '../main.inc.php'; }
+if (!$res && file_exists('../../main.inc.php'))       { $res = @include '../../main.inc.php'; }
+if (!$res && file_exists('../../../main.inc.php'))    { $res = @include '../../../main.inc.php'; }
+if (!$res && file_exists('../../../../main.inc.php')) { $res = @include '../../../../main.inc.php'; }
+if (!$res) { die('Impossible de trouver main.inc.php.'); }
+
+dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+dol_include_once('/dolipointage/class/dolipointageevent.class.php');
+$langs->loadLangs(['dolipointage@dolipointage']);
+
+if (!$user->hasRight('dolipointage', 'monespace')) { accessforbidden(); }
+if (empty($conf->dolipointage->enabled))           { accessforbidden('Module DOLIPOINTAGE non activé'); }
+
+// ─────────────────────────────────────────────────────────────────────
+// PARAMÈTRES — l'identité n'en est pas un
+// ─────────────────────────────────────────────────────────────────────
+$fk_user = (int) $user->id;
+
+$month = (int) (GETPOST('month', 'int') ?: date('m'));
+$year  = (int) (GETPOST('year',  'int') ?: date('Y'));
+if ($month < 1 || $month > 12) { $month = (int) date('m'); }
+if ($year  < 2020 || $year > 2100) { $year = (int) date('Y'); }
+
+$date_start = sprintf('%04d-%02d-01', $year, $month);
+$date_end   = date('Y-m-t', mktime(0, 0, 0, $month, 1, $year));
+
+// ─────────────────────────────────────────────────────────────────────
+// DONNÉES
+// ─────────────────────────────────────────────────────────────────────
+$sql_ev = "SELECT e.type_pointage, e.section, e.pointage_dt,"
+    . " e.is_anomaly, e.anomaly_type"
+    . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
+    . " WHERE e.entity = " . (int) $conf->entity
+    . " AND e.fk_user = " . $fk_user
+    . " AND DATE(e.pointage_dt) BETWEEN '" . $db->escape($date_start) . "'"
+    . "   AND '" . $db->escape($date_end) . "'"
+    . " AND e.corrected = 0"
+    . " AND e.deleted = 0"
+    . " ORDER BY e.pointage_dt ASC";
+
+$res_ev        = $db->query($sql_ev);
+$events_by_day = [];
+if ($res_ev) {
+    while ($obj = $db->fetch_object($res_ev)) {
+        $ymd = date('Y-m-d', $db->jdate($obj->pointage_dt));
+        $events_by_day[$ymd][] = $obj;
+    }
+    $db->free($res_ev);
+}
+
+$moteur = new DolipointageEvent($db);
+$recap  = $moteur->getRecapMensuel($fk_user, $month, $year, $events_by_day);
+
+$total_min   = $recap['total_minutes'];
+$total_theo  = $recap['total_theorique'];
+$solde       = $total_min - $total_theo;
+$seuil       = $moteur->seuilHsup($fk_user);
+
+// Le repli n'est pas un planning : le dire, sinon l'écran annonce un théorique
+// « prévu » qui n'a jamais été convenu avec le salarié.
+$sur_repli = false;
+foreach ($recap['days'] as $j) {
+    if ($j['source'] === 'repli') { $sur_repli = true; break; }
+}
+
+// Journées appelant une justification. Le décompte sert au bandeau ; la
+// saisie viendra avec le lot suivant.
+$a_justifier = [];
+foreach ($recap['days'] as $ymd => $j) {
+    if (!empty($j['hsup_justifiable'])) { $a_justifier[$ymd] = $j; }
+}
+
+$mois_fr = [1=>'Janvier',2=>'Février',3=>'Mars',4=>'Avril',5=>'Mai',6=>'Juin',
+            7=>'Juillet',8=>'Août',9=>'Septembre',10=>'Octobre',11=>'Novembre',12=>'Décembre'];
+$jours_fr = [1=>'Lun',2=>'Mar',3=>'Mer',4=>'Jeu',5=>'Ven',6=>'Sam',7=>'Dim'];
+
+// ─────────────────────────────────────────────────────────────────────
+// AFFICHAGE
+// ─────────────────────────────────────────────────────────────────────
+llxHeader('', 'Mon espace — DOLIPOINTAGE', '');
+
+print load_fiche_titre('Mon espace — ' . dol_escape_htmltag($user->getFullName($langs)), '', 'dolipointage@dolipointage');
+
+print <<<CSS
+<style>
+.me-bar{display:flex;align-items:center;gap:10px;margin-bottom:18px;flex-wrap:wrap}
+.me-mois{font-size:15px;font-weight:600;color:var(--color-text-primary)}
+.me-boxes{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}
+.me-box{border:1px solid #e5e7eb;border-left-width:4px;border-radius:8px;padding:10px 16px;min-width:120px}
+.me-box .v{font-size:19px;font-weight:700;line-height:1.2}
+.me-box .l{font-size:11px;color:#6b7280;margin-top:2px}
+.me-b-h{border-left-color:#1B3A6B}
+.me-b-p{border-left-color:#2E6DA4}
+.me-b-plus{border-left-color:#1E7A45;color:#1E7A45}
+.me-b-moins{border-left-color:#c0392b;color:#c0392b}
+.me-b-j{border-left-color:#b45309;color:#b45309}
+.me-t{width:100%;border-collapse:collapse;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden}
+.me-t thead tr{background:#1B3A6B}
+.me-t th{color:#fff;font-size:11px;font-weight:500;padding:8px 10px;text-align:center}
+.me-t th:first-child{text-align:left}
+.me-t td{padding:7px 10px;font-size:12px;text-align:center;border-top:1px solid #f0f0f0}
+.me-t td:first-child{text-align:left;font-weight:600}
+.me-prevu{font-size:10px;color:#888;line-height:1.35}
+tr.me-repos td{background:#fafafa;color:#aaa}
+tr.me-abs td{background:#fdf0f0}
+tr.me-ret td{background:#fff8e6}
+tr.me-fut td{background:#f8fbff;color:#7d9dc0}
+tr.me-cg  td{background:#eef6ff}
+.me-flag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:9px;font-size:10px;
+         background:#fff3d6;color:#92400e;border:1px solid #f0d9a8;font-weight:700}
+.me-note{font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;
+         border-radius:8px;padding:10px 14px;margin-bottom:16px}
+.me-repli{font-size:12px;color:#6b7280;background:#f9fafb;border:1px solid #e5e7eb;
+          border-radius:8px;padding:10px 14px;margin-bottom:16px}
+</style>
+CSS;
+
+// ── Navigation de mois ────────────────────────────────────────────────
+$prev_m = $month - 1; $prev_y = $year;  if ($prev_m < 1)  { $prev_m = 12; $prev_y--; }
+$next_m = $month + 1; $next_y = $year;  if ($next_m > 12) { $next_m = 1;  $next_y++; }
+
+print '<div class="me-bar">';
+print '<a class="button small" href="?month=' . $prev_m . '&year=' . $prev_y . '">◀ Mois préc.</a>';
+print '<span class="me-mois">' . $mois_fr[$month] . ' ' . $year . '</span>';
+print '<a class="button small" href="?month=' . $next_m . '&year=' . $next_y . '">Mois suiv. ▶</a>';
+print '<a class="button small" href="?">Mois en cours</a>';
+print '</div>';
+
+// ── Bandeau : ce qui reste à justifier ────────────────────────────────
+if (!empty($a_justifier)) {
+    $n = count($a_justifier);
+    print '<div class="me-note"><b>' . $n . ' journée' . ($n > 1 ? 's' : '')
+        . ' dépasse' . ($n > 1 ? 'nt' : '') . ' votre horaire prévu de plus de '
+        . $seuil . ' minutes.</b> '
+        . 'Elles sont signalées ci-dessous. La saisie de la raison sera disponible '
+        . 'prochainement — cet écran ne permet pour l\'instant que la consultation.</div>';
+}
+
+// ── Bandeau : pas de planning saisi ───────────────────────────────────
+if ($sur_repli) {
+    print '<div class="me-repli"><b>Aucun planning n\'est saisi pour vous.</b> '
+        . 'Les heures « prévues » ci-dessous sont une durée par défaut de '
+        . dolipointage_format_duration(480) . ' par jour ouvré, et non un horaire convenu. '
+        . 'Aucun retard ni aucun dépassement n\'est calculé tant que votre planning '
+        . 'n\'est pas renseigné.</div>';
+}
+
+// ── Chiffres du mois ──────────────────────────────────────────────────
+print '<div class="me-boxes">';
+print '<div class="me-box me-b-h"><div class="v">' . dolipointage_format_duration($total_min) . '</div><div class="l">Heures réalisées</div></div>';
+print '<div class="me-box me-b-p"><div class="v">' . dolipointage_format_duration($total_theo) . '</div><div class="l">'
+    . ($sur_repli ? 'Théorique par défaut' : 'Heures prévues') . '</div></div>';
+print '<div class="me-box ' . ($solde < 0 ? 'me-b-moins' : 'me-b-plus') . '"><div class="v">'
+    . ($solde < 0 ? '−' : '+') . dolipointage_format_duration(abs($solde)) . '</div><div class="l">Solde du mois</div></div>';
+if ($recap['nb_conges'] > 0) {
+    print '<div class="me-box me-b-p"><div class="v">' . $recap['nb_conges'] . '</div><div class="l">Jours de congé</div></div>';
+}
+if (!empty($a_justifier)) {
+    print '<div class="me-box me-b-j"><div class="v">' . count($a_justifier) . '</div><div class="l">À justifier</div></div>';
+}
+print '</div>';
+
+// ── Le mois, jour par jour ────────────────────────────────────────────
+print '<div class="div-table-responsive">';
+print '<table class="me-t">';
+print '<thead><tr><th>Jour</th><th>Prévu</th><th>Entrée</th><th>Sortie</th><th>Entrée</th><th>Sortie</th><th>Total</th><th>Statut</th></tr></thead><tbody>';
+
+foreach ($recap['days'] as $ymd => $j) {
+    $ts   = strtotime($ymd);
+    $repos = (!$j['planifie'] && $j['minutes'] == 0);
+
+    $cls = 'me-pres';
+    if ($repos)                       { $cls = 'me-repos'; }
+    elseif ($j['futur'])              { $cls = 'me-fut'; }
+    elseif ($j['statut'] === 'conge') { $cls = 'me-cg'; }
+    elseif ($j['statut'] === 'absent'){ $cls = 'me-abs'; }
+    elseif ($j['statut'] === 'retard'){ $cls = 'me-ret'; }
+
+    $lib = '';
+    if ($repos)                        { $lib = 'Repos'; }
+    elseif ($j['futur'])               { $lib = 'À venir'; }
+    elseif ($j['statut'] === 'conge')  { $lib = 'Congé'; }
+    elseif ($j['statut'] === 'absent') { $lib = 'Absent'; }
+    elseif ($j['statut'] === 'retard') { $lib = '⚠ Retard'; }
+    elseif ($j['statut'] === 'present'){ $lib = '✓ Présent'; }
+    elseif ($j['statut'] === 'partiel'){ $lib = '~ Incomplet'; }
+
+    $vide = $repos || $j['futur'];
+
+    // Le moteur renvoie des HORODATAGES sous les clés IN / OUT, pas des chaînes
+    // déjà formatées : c'est à l'écran de choisir sa présentation.
+    $reel = [];
+    foreach ($j['paires'] as $p) {
+        $reel[] = [
+            'in'  => !empty($p['IN'])  ? date('H:i', $p['IN'])  : '',
+            'out' => !empty($p['OUT']) ? date('H:i', $p['OUT']) : '',
+        ];
+    }
+    $c1 = isset($reel[0]) ? $reel[0] : ['in' => '', 'out' => ''];
+    $c2 = isset($reel[1]) ? $reel[1] : ['in' => '', 'out' => ''];
+
+    $prevu = [];
+    foreach ($j['creneaux'] as $c) { $prevu[] = $c['debut'] . '-' . $c['fin']; }
+
+    print '<tr class="' . $cls . '">';
+    print '<td>' . $jours_fr[(int) date('N', $ts)] . ' ' . date('d', $ts);
+    if (!empty($j['hsup_justifiable'])) { print '<span class="me-flag">à justifier</span>'; }
+    print '</td>';
+
+    print '<td><span class="me-prevu">' . implode('<br>', array_map('dol_escape_htmltag', $prevu));
+    if ($j['scenario'] === 'DEGRADE' && $j['planifie']) {
+        print '<br><span style="color:#b45309;font-weight:700">cond. anormales</span>';
+    }
+    print '</span></td>';
+
+    print '<td>' . ($c1['in']  ?: ($vide ? '' : '—')) . '</td>';
+    print '<td>' . ($c1['out'] ?: ($vide ? '' : '—')) . '</td>';
+    print '<td>' . ($c2['in']  ?: '') . '</td>';
+    print '<td>' . ($c2['out'] ?: '') . '</td>';
+
+    print '<td>';
+    if ($j['minutes'] > 0) {
+        print '<b>' . dolipointage_format_duration($j['minutes']) . '</b>';
+        if ($j['ecart_jour'] != 0) {
+            $col = $j['ecart_jour'] > 0 ? '#1565a8' : '#9a3412';
+            print '<br><small style="color:' . $col . '">'
+                . ($j['ecart_jour'] > 0 ? '+' : '−')
+                . dolipointage_format_duration(abs($j['ecart_jour'])) . '</small>';
+        }
+    } else {
+        print $vide ? '' : '—';
+    }
+    print '</td>';
+
+    print '<td>' . $lib . '</td>';
+    print '</tr>';
+}
+
+print '</tbody></table>';
+print '</div>';
+
+print '<br><div class="opacitymedium" style="font-size:11px">'
+    . 'Ces chiffres sont ceux de votre récapitulatif mensuel. '
+    . 'Une erreur ? Signalez-la à votre responsable, qui peut corriger un pointage.'
+    . '</div>';
+
+llxFooter();
+$db->close();

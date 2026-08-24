@@ -14,6 +14,16 @@ dol_include_once('/dolipointage/lib/dolipointage.lib.php');
 dol_include_once('/dolipointage/class/dolipointageevent.class.php');
 $langs->loadLangs(['dolipointage@dolipointage']);
 
+// Le menu haut mène ici pour tout le monde. Un salarié qui n'a que 'monespace'
+// n'a rien à faire sur le tableau de bord de l'atelier : on le réoriente vers
+// son propre espace au lieu de lui opposer un refus, qui serait exact mais
+// incompréhensible depuis un menu qu'on lui a affiché.
+if (!$user->hasRight('dolipointage', 'consulter_tous')
+    && $user->hasRight('dolipointage', 'monespace')) {
+    header('Location: ' . dol_buildpath('/dolipointage/pointage/monespace.php', 1));
+    exit;
+}
+
 if (!$user->hasRight('dolipointage', 'consulter_tous')) { accessforbidden(); }
 if (empty($conf->dolipointage->enabled))         { accessforbidden('Module DOLIPOINTAGE non activé'); }
 

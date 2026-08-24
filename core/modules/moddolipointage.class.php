@@ -282,12 +282,34 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 310,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
+            // Deux populations entrent par ici : le responsable, qui consulte
+            // tout le monde, et le salarié, qui ne consulte que lui-même. Sans
+            // le second terme, un employé n'ayant que 'monespace' ne verrait
+            // AUCUNE entrée Dolipointage et son espace serait inatteignable.
+            //
+            // L'url reste le tableau de bord : c'est index.php qui réoriente le
+            // salarié vers son espace, plutôt qu'un fichier d'aiguillage de plus.
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous") || $user->hasRight("dolipointage", "monespace")',
             'target'   => '',
             'user'     => 0,
         ];
 
         // ── LEFT : enfants directs du top (fk_menu = 'fk_mainmenu=dolipointage') ─
+        $this->menu[$r++] = [
+            'fk_menu'  => 'fk_mainmenu=dolipointage',
+            'type'     => 'left',
+            'titre'    => 'MenuPointageMonEspace',
+            'mainmenu' => 'dolipointage',
+            'leftmenu' => 'dolipointage_monespace',
+            'url'      => '/dolipointage/pointage/monespace.php',
+            'langs'    => 'dolipointage@dolipointage',
+            'position' => 5,
+            'enabled'  => 'isModEnabled("dolipointage")',
+            'perms'    => '$user->hasRight("dolipointage", "monespace")',
+            'target'   => '',
+            'user'     => 0,
+        ];
+
         $this->menu[$r++] = [
             'fk_menu'  => 'fk_mainmenu=dolipointage',
             'type'     => 'left',

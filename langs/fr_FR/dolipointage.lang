@@ -5,6 +5,7 @@
 ModuleDolipointageDescription=Système de pointage QR Code pour ateliers
 
 # ─── Menus ──────────────────────────────────────────────────────────
+MenuPointageMonEspace=Mon espace
 MenuPointageTableauBord=Tableau de bord
 MenuPointagePlanning=Planning hebdomadaire
 MenuPointagePlanningsPrev=Plannings prévisionnels
