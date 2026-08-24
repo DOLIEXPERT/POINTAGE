@@ -194,8 +194,10 @@ foreach ($recap['days'] as $date_d => $j) {
         'retard'    => $j['retard'],
         'scenario'  => $j['scenario'],
         'conge'     => $j['conge'],
-        'hsup_a_justifier' => !empty($j['hsup_justifiable']),
-        'hsup_explique'    => isset($justifs[$date_d]['HSUP']),
+        'hsup_a_justifier'   => !empty($j['hsup_justifiable']),
+        'hsup_explique'      => isset($justifs[$date_d]['HSUP']),
+        'retard_a_justifier' => !empty($j['retard_justifiable']),
+        'retard_explique'    => isset($justifs[$date_d]['RETARD']),
     ];
 }
 
@@ -405,7 +407,18 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
                         <br><small class="ecart-moins">&minus;<?= dolipointage_format_duration(abs($jr['ecart_jour'])) ?></small>
                     <?php endif; ?>
                 </td>
-                <td><?= $statut_label ?></td>
+                <td><?= $statut_label ?>
+                    <?php /* La mention du retard va sous le STATUT, pas sous l'écart :
+                             la colonne Total porte l'écart de la journée, qui est une
+                             affaire de durée travaillée. Un retard est une affaire
+                             d'heure d'arrivée. Les mêler dans la même case laisserait
+                             croire qu'une seule explication couvre les deux. */ ?>
+                    <?php if ($jr['retard_explique']): ?>
+                        <br><small class="hsup-ok">expliqué</small>
+                    <?php elseif ($jr['retard_a_justifier']): ?>
+                        <br><small class="hsup-ko">non justifié</small>
+                    <?php endif; ?>
+                </td>
             </tr>
         <?php endforeach; ?>
         </tbody>

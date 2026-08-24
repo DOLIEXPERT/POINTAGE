@@ -100,26 +100,43 @@ if ($action === 'justifier') {
 
     $cible = (int) GETPOST('cible',  'int');
     $jour  =       GETPOST('jour',   'alpha');
+    $type  =       GETPOST('type',   'alpha');
     $texte =       GETPOST('texte',  'alphanohtml');
     $erreur = '';
 
     if (!isset($employees[$cible])) {
         $erreur = 'Employé inconnu ou hors du périmètre du pointage.';
+    } elseif (!in_array($type, ['HSUP', 'RETARD'], true)) {
+        $erreur = 'Type d\'écart invalide.';
     } elseif (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $jour)) {
         $erreur = 'Date invalide.';
     } else {
         $calc = $moteur->getJourneeCalcul($cible, $jour);
-        $deja = $moteur->getJustification($cible, $jour, 'HSUP');
+        $deja = $moteur->getJustification($cible, $jour, $type);
 
-        if (empty($calc['hsup_justifiable']) && $deja === null) {
-            $erreur = 'Cette journée n\'appelle pas de justification.';
+        $justifiable = ($type === 'HSUP')
+            ? !empty($calc['hsup_justifiable'])
+            : !empty($calc['retard_justifiable']);
+
+        $minutes = ($type === 'HSUP')
+            ? (int) $calc['heures_sup']
+            : (int) $calc['retard_minutes'];
+
+        $seuil = ($type === 'HSUP')
+            ? $moteur->seuilHsup($cible)
+            : (int) $calc['retard_seuil'];
+
+        if (!$justifiable && $deja === null) {
+            $erreur = ($type === 'RETARD')
+                ? 'Cette journée ne porte pas de retard à expliquer.'
+                : 'Cette journée n\'appelle pas de justification.';
         } else {
             $res_j = $moteur->justifier(
                 $cible,
                 $jour,
-                'HSUP',
-                (int) $calc['heures_sup'],
-                $moteur->seuilHsup($cible),
+                $type,
+                $minutes,
+                $seuil,
                 $texte,
                 'RESPONSABLE',
                 (int) $user->id
@@ -181,33 +198,46 @@ foreach ($cibles as $uid => $nom) {
     );
 
     foreach ($recap['days'] as $ymd => $j) {
-        $ja = isset($justifs_tous[$uid][$ymd]['HSUP']) ? $justifs_tous[$uid][$ymd]['HSUP'] : null;
-        if ($ja === null && empty($j['hsup_justifiable'])) { continue; }
+        // Une ligne par type. Le retard d'abord : il porte sur l'arrivée.
+        foreach (['RETARD', 'HSUP'] as $type) {
+            $ja = isset($justifs_tous[$uid][$ymd][$type]) ? $justifs_tous[$uid][$ymd][$type] : null;
 
-        if ($ja === null) {
-            $etat = 'manquant';
-            $nb_manquant++;
-        } elseif (!empty($ja['par_employe'])) {
-            $etat = 'employe';
-        } else {
-            $etat = 'responsable';
+            $justifiable = ($type === 'HSUP')
+                ? !empty($j['hsup_justifiable'])
+                : !empty($j['retard_justifiable']);
+
+            if ($ja === null && !$justifiable) { continue; }
+
+            if ($ja === null) {
+                $etat = 'manquant';
+                $nb_manquant++;
+            } elseif (!empty($ja['par_employe'])) {
+                $etat = 'employe';
+            } else {
+                $etat = 'responsable';
+            }
+
+            $lignes[] = [
+                'uid'      => $uid,
+                'nom'      => $nom,
+                'ymd'      => $ymd,
+                'type'     => $type,
+                'prevu'    => $j['creneaux'],
+                'minutes'  => $j['minutes'],
+                'theo'     => $j['theorique'],
+                // L'écart figé prime sur l'écart recalculé : c'est celui sur
+                // lequel la personne s'est expliquée.
+                'ecart'    => ($ja !== null)
+                    ? (int) $ja['minutes']
+                    : (($type === 'HSUP') ? (int) $j['heures_sup'] : (int) $j['retard_minutes']),
+                'fige'     => ($ja !== null),
+                'seuil'    => ($ja !== null)
+                    ? (int) $ja['seuil']
+                    : (($type === 'HSUP') ? $moteur->seuilHsup($uid) : (int) $j['retard_seuil']),
+                'etat'     => $etat,
+                'rowid'    => ($ja !== null) ? (int) $ja['rowid'] : 0,
+            ];
         }
-
-        $lignes[] = [
-            'uid'      => $uid,
-            'nom'      => $nom,
-            'ymd'      => $ymd,
-            'prevu'    => $j['creneaux'],
-            'minutes'  => $j['minutes'],
-            'theo'     => $j['theorique'],
-            // L'écart figé prime sur l'écart recalculé : c'est celui sur lequel
-            // la personne s'est expliquée.
-            'ecart'    => ($ja !== null) ? (int) $ja['minutes'] : (int) $j['heures_sup'],
-            'fige'     => ($ja !== null),
-            'seuil'    => ($ja !== null) ? (int) $ja['seuil'] : $moteur->seuilHsup($uid),
-            'etat'     => $etat,
-            'rowid'    => ($ja !== null) ? (int) $ja['rowid'] : 0,
-        ];
     }
 }
 
@@ -215,7 +245,10 @@ foreach ($cibles as $uid => $nom) {
 // l'ordre des jours, pas dans l'ordre alphabétique des noms.
 usort($lignes, function ($a, $b) {
     if ($a['ymd'] !== $b['ymd']) { return strcmp($a['ymd'], $b['ymd']); }
-    return strcmp($a['nom'], $b['nom']);
+    if ($a['nom'] !== $b['nom']) { return strcmp($a['nom'], $b['nom']); }
+    // RETARD avant HSUP sur une même journée : l'ordre du déroulé, pas
+    // l'alphabet. strcmp donnerait l'inverse.
+    return ($a['type'] === 'RETARD') ? -1 : 1;
 });
 
 // Les fils, un par justification existante.
@@ -233,9 +266,9 @@ $jours_fr = [1=>'Lun',2=>'Mar',3=>'Mer',4=>'Jeu',5=>'Ven',6=>'Sam',7=>'Dim'];
 // ─────────────────────────────────────────────────────────────────────
 // AFFICHAGE
 // ─────────────────────────────────────────────────────────────────────
-llxHeader('', 'Dépassements d\'horaire — DOLIPOINTAGE', '');
+llxHeader('', 'Retards et dépassements — DOLIPOINTAGE', '');
 
-print load_fiche_titre('Dépassements d\'horaire — ' . $mois_fr[$month] . ' ' . $year,
+print load_fiche_titre('Retards et dépassements — ' . $mois_fr[$month] . ' ' . $year,
     '', 'dolipointage@dolipointage');
 
 print <<<CSS
@@ -305,21 +338,24 @@ if (!$mois_ouvert) {
 }
 
 if ($nb_manquant > 0) {
-    print '<div class="jz-note"><b>' . $nb_manquant . ' journée' . ($nb_manquant > 1 ? 's' : '')
+    // On compte des ÉCARTS et non des journées : une même journée peut porter
+    // un retard ET un dépassement, et annoncer « 1 journée » pour deux
+    // explications attendues serait faux.
+    print '<div class="jz-note"><b>' . $nb_manquant . ' écart' . ($nb_manquant > 1 ? 's' : '')
         . ' sans explication.</b> Cliquez sur le repère pour lire le fil ou écrire.</div>';
 }
 
 // ── Tableau ───────────────────────────────────────────────────────────
 if (empty($lignes)) {
-    print '<div class="jz-info">Aucun dépassement au-delà du seuil sur ce mois.'
-        . ' Les journées sans planning connu n\'y figurent pas : leur écart est mesuré'
+    print '<div class="jz-info">Aucun retard ni dépassement au-delà du seuil sur ce mois.'
+        . ' Les journées sans planning connu n\'y figurent pas : leur écart serait mesuré'
         . ' contre un horaire de repli, et non contre un horaire convenu.</div>';
 } else {
     print '<div class="div-table-responsive">';
     print '<table class="jz-t">';
     print '<thead><tr>';
-    print '<th>Employé</th><th>Jour</th><th>Prévu</th><th>Réalisé</th>';
-    print '<th>Dépassement</th><th>État</th>';
+    print '<th>Employé</th><th>Jour</th><th>Écart</th><th>Prévu</th><th>Réalisé</th>';
+    print '<th>Ampleur</th><th>État</th>';
     print '</tr></thead><tbody>';
 
     foreach ($lignes as $i => $l) {
@@ -330,9 +366,15 @@ if (empty($lignes)) {
         print '<td>' . dol_escape_htmltag($l['nom']) . '</td>';
         print '<td>' . $jours_fr[(int) date('N', strtotime($l['ymd']))] . ' '
             . date('d/m/Y', strtotime($l['ymd'])) . '</td>';
+        // « Retard » / « Dépassement » et non « RETARD » / « HSUP » : la colonne
+        // se lit, elle n'est pas un extrait de base.
+        print '<td>' . ($l['type'] === 'RETARD' ? 'Retard' : 'Dépassement') . '</td>';
         print '<td class="jz-prevu">' . implode('<br>', array_map('dol_escape_htmltag', $prevu)) . '</td>';
         print '<td>' . dolipointage_format_duration($l['minutes']) . '</td>';
-        print '<td><b>+' . dolipointage_format_duration($l['ecart']) . '</b></td>';
+        // Le retard se compte à l'arrivée, le dépassement sur la journée : le
+        // signe « + » n'a de sens que pour le second.
+        print '<td><b>' . ($l['type'] === 'HSUP' ? '+' : '')
+            . dolipointage_format_duration($l['ecart']) . '</b></td>';
 
         print '<td>';
         $cls = ($l['etat'] === 'manquant') ? 'jz-ko-tag'
@@ -376,12 +418,14 @@ foreach ($lignes as $i => $l) {
         // entités à l'écran sur un nom contenant une apostrophe.
         'titre'  => $l['nom'] . ' — '
             . $jours_fr[(int) date('N', strtotime($l['ymd']))] . ' ' . date('d/m/Y', strtotime($l['ymd'])),
+        'quoi'   => ($l['type'] === 'RETARD') ? 'Retard constaté à l\'arrivée' : 'Dépassement constaté sur la journée',
         'ecart'  => dolipointage_format_duration($l['ecart']),
         'fige'   => $l['fige'] ? 1 : 0,
         'seuil'  => (int) $l['seuil'],
         'fil'    => $lignes_fil,
         'uid'    => (int) $l['uid'],
         'ymd'    => $l['ymd'],
+        'type'   => $l['type'],
         'ouvert' => $peut_ecrire ? 1 : 0,
     ];
 }
@@ -398,6 +442,7 @@ print '<input type="hidden" name="year"    value="' . $year . '">';
 print '<input type="hidden" name="fk_user" value="' . $fk_filtre . '">';
 print '<input type="hidden" name="cible"   id="jz-cible" value="">';
 print '<input type="hidden" name="jour"    id="jz-jour"  value="">';
+print '<input type="hidden" name="type"    id="jz-type"  value="">';
 print '<div id="jz-saisie">';
 print '<label style="font-size:12px;font-weight:600" for="jz-texte">Explication rapportée</label>';
 print '<div style="font-size:11px;color:#6b7280;margin-bottom:4px">Ce que vous écrivez ici sera'
@@ -422,12 +467,13 @@ function jzFil(i) {
     if (!d) { return; }
     document.getElementById('jz-titre').textContent = d.titre;
     document.getElementById('jz-ecart').innerHTML =
-        (d.fige
-            ? 'Dépassement constaté : <b>' + d.ecart + '</b> — figé au moment de la première explication, seuil de ' + d.seuil + ' min.'
-            : 'Dépassement constaté : <b>' + d.ecart + '</b> — seuil de ' + d.seuil + ' min.');
+        d.quoi + ' : <b>' + d.ecart + '</b>'
+        + (d.fige ? ' — figé au moment de la première explication' : '')
+        + ', seuil de ' + d.seuil + ' min.';
     document.getElementById('jz-fil').innerHTML = d.fil || '';
     document.getElementById('jz-cible').value = d.uid;
     document.getElementById('jz-jour').value  = d.ymd;
+    document.getElementById('jz-type').value  = d.type;
     document.getElementById('jz-texte').value = '';
     // Sans le droit 'corriger', l'écran reste consultable : on montre le fil,
     // on ne propose pas d'écrire.

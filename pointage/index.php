@@ -171,9 +171,14 @@ foreach ($employees as $emp) {
     // sur un écart mesuré contre un horaire supposé serait injuste.
     $a_justifier = 0;
     foreach ($recap['days'] as $ymd => $d) {
-        if (empty($d['hsup_justifiable'])) { continue; }
-        if (isset($justifs_mois[$uid][$ymd]['HSUP'])) { continue; }
-        $a_justifier++;
+        foreach (['RETARD', 'HSUP'] as $t) {
+            $justifiable = ($t === 'HSUP')
+                ? !empty($d['hsup_justifiable'])
+                : !empty($d['retard_justifiable']);
+            if (!$justifiable) { continue; }
+            if (isset($justifs_mois[$uid][$ymd][$t])) { continue; }
+            $a_justifier++;
+        }
     }
     $total_a_justifier += $a_justifier;
 
@@ -435,7 +440,7 @@ $kpis = [
     // « sans explication » et non « à justifier » : le compteur ne dit pas que
     // ces heures sont dues, il dit que personne n'a encore écrit pourquoi elles
     // ont été faites.
-    ['lbl'=>'Dépassements',  'val'=>$total_a_justifier,                          'cls'=>$total_a_justifier>0?'v-warn':'',      'note'=>'sans explication'],
+    ['lbl'=>'À justifier',   'val'=>$total_a_justifier,                          'cls'=>$total_a_justifier>0?'v-warn':'',      'note'=>'retards et dépassements'],
 ];
 foreach ($kpis as $k) {
     print '<div class="dp-kpi">';
@@ -452,7 +457,7 @@ print '</div>';
 print '<div style="margin:-6px 0 4px">';
 print '<a href="justifications.php?month='.$filter_month.'&year='.$filter_year.'"'
     . ' class="butAction" style="font-size:13px;padding:6px 14px;margin:0">'
-    . 'Dépassements d\'horaire</a>';
+    . 'Retards et dépassements</a>';
 print '</div>';
 
 print '<div class="dp-divider"></div>';
@@ -525,8 +530,9 @@ if (!empty($stats_employes)) {
     print '<thead><tr>';
     print '<th>Employé</th><th class="r">Heures</th><th class="c">Absences</th>';
     print '<th class="c">Retards</th>';
-    print '<th class="c" title="Journées dépassant l\'horaire prévu de plus que le seuil,'
-        . ' pour lesquelles aucune explication n\'a encore été écrite">Dépassements</th>';
+    print '<th class="c" title="Retards et dépassements au-delà du seuil, pour lesquels'
+        . ' aucune explication n\'a encore été écrite. Une même journée peut en compter'
+        . ' deux.">À justifier</th>';
     print '<th>Progression</th><th class="r">Actions</th>';
     print '</tr></thead><tbody>';
 

@@ -1097,7 +1097,10 @@ class DolipointageEvent
                 'complet'    => $calc['complet'],
                 'retard'     => $calc['retard'],
                 'heures_sup' => $calc['heures_sup'],
-                'hsup_justifiable' => $calc['hsup_justifiable'],
+                'hsup_justifiable'   => $calc['hsup_justifiable'],
+                'retard_justifiable' => $calc['retard_justifiable'],
+                'retard_minutes'     => $calc['retard_minutes'],
+                'retard_seuil'       => $calc['retard_seuil'],
                 'ecart_jour' => $calc['ecart_jour'],
                 'scenario'   => $calc['scenario'],
                 'source'     => $calc['source'],
@@ -1360,6 +1363,10 @@ class DolipointageEvent
 
             $paires[$sec]['ECART_IN'] = $ecart;
             $paires[$sec]['RETARD']   = ($ecart !== null && $ecart > $seuil);
+            // La tolérance est propre à la section : sur une journée à deux
+            // services, matin et après-midi n'ont pas forcément la même. La
+            // conserver ici évite de la recalculer pour figer la justification.
+            $paires[$sec]['SEUIL_IN'] = $seuil;
         }
 
         $travaille = 0;
@@ -1389,6 +1396,39 @@ class DolipointageEvent
         $retard = false;
         foreach ($events_jour as $ev) {
             if ($ev->anomaly_type === 'RETARD') { $retard = true; break; }
+        }
+
+        // ── De quoi justifier un retard ───────────────────────────────────
+        //
+        // Le drapeau déclenche, le recalcul chiffre. Ce n'est pas un compromis
+        // mais une nécessité : checkRetard() calcule bien un nombre de minutes,
+        // l'envoie dans l'alerte, et ne l'écrit nulle part. Contrairement aux
+        // heures supplémentaires, qui se recalculent exactement depuis les
+        // horodatages, la magnitude d'un retard n'est reconstituable que par
+        // recalcul.
+        //
+        // Conséquence : pas d'écart recalculable, pas de justification. C'est
+        // la même règle que pour les heures supplémentaires, mais elle est ici
+        // plus qu'une précaution — les drapeaux ecrits avant la correction de
+        // SEC-20 comparaient à 08:00 en l'absence de planning. Un pointage du
+        // dimanche 23/08 à 17:28 porte en production un drapeau « 9h28 de
+        // retard ». Sans cette condition, on demanderait à ce salarié
+        // d'expliquer un retard qui n'a jamais eu lieu.
+        //
+        // La section retenue est celle dont l'écart est le plus grand : si les
+        // deux services sont fautifs, c'est celui-là qui porte l'explication,
+        // avec SA tolérance. Ni une somme ni une moyenne — la justification
+        // doit désigner une arrivée précise.
+        $retard_minutes = null;
+        $retard_seuil   = null;
+        foreach ($paires as $sec => $p) {
+            if (empty($p['RETARD']) || !isset($p['ECART_IN']) || $p['ECART_IN'] === null) {
+                continue;
+            }
+            if ($retard_minutes === null || (int) $p['ECART_IN'] > $retard_minutes) {
+                $retard_minutes = (int) $p['ECART_IN'];
+                $retard_seuil   = (int) $p['SEUIL_IN'];
+            }
         }
 
         return [
@@ -1434,6 +1474,15 @@ class DolipointageEvent
                 ? $travaille - (int) $planning['minutes']
                 : 0,
             'retard'     => $retard,
+            // Le drapeau seul ne suffit pas : il faut aussi que l'écart soit
+            // recalculable et la journée planifiée. Voir le bloc ci-dessus.
+            'retard_justifiable' => (
+                $retard
+                && $planning['source'] !== 'repli'
+                && $retard_minutes !== null
+            ),
+            'retard_minutes' => $retard_minutes,
+            'retard_seuil'   => $retard_seuil,
         ];
     }
 

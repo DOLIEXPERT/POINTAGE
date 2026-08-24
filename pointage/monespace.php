@@ -62,30 +62,50 @@ $action = GETPOST('action', 'aZ09');
 
 if ($action === 'justifier') {
     $jour  = GETPOST('jour',  'alpha');
+    $type  = GETPOST('type',  'alpha');
     $texte = GETPOST('texte', 'alphanohtml');
 
     $moteur_w = new DolipointageEvent($db);
     $erreur   = '';
 
-    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $jour)) {
+    if (!in_array($type, ['HSUP', 'RETARD'], true)) {
+        $erreur = 'Type d\'écart invalide.';
+    } elseif (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $jour)) {
         $erreur = 'Date invalide.';
     } elseif (!dolipointage_mois_ouvert($jour)) {
         $erreur = dolipointage_motif_mois_ferme($jour);
     } else {
         $calc  = $moteur_w->getJourneeCalcul($fk_user, $jour);
-        $deja  = $moteur_w->getJustification($fk_user, $jour, 'HSUP');
+        $deja  = $moteur_w->getJustification($fk_user, $jour, $type);
 
-        // Une journée qui n'appelle pas de justification n'en reçoit pas : sans
-        // ce test, un POST forgé créerait des lignes sur n'importe quel jour.
-        if (empty($calc['hsup_justifiable']) && $deja === null) {
-            $erreur = 'Cette journée n\'appelle pas de justification.';
+        // Le montant et le seuil sont recalculés ici, jamais lus du formulaire.
+        // Pour le retard, le recalcul est la SEULE source possible : le drapeau
+        // écrit à l'écriture du pointage ne porte aucun nombre de minutes.
+        $justifiable = ($type === 'HSUP')
+            ? !empty($calc['hsup_justifiable'])
+            : !empty($calc['retard_justifiable']);
+
+        $minutes = ($type === 'HSUP')
+            ? (int) $calc['heures_sup']
+            : (int) $calc['retard_minutes'];
+
+        $seuil = ($type === 'HSUP')
+            ? $moteur_w->seuilHsup($fk_user)
+            : (int) $calc['retard_seuil'];
+
+        // Un écart qui n'appelle pas de justification n'en reçoit pas : sans ce
+        // test, un POST forgé créerait des lignes sur n'importe quel jour.
+        if (!$justifiable && $deja === null) {
+            $erreur = ($type === 'RETARD')
+                ? 'Cette journée ne porte pas de retard à expliquer.'
+                : 'Cette journée n\'appelle pas de justification.';
         } else {
             $res_j = $moteur_w->justifier(
                 $fk_user,
                 $jour,
-                'HSUP',
-                (int) $calc['heures_sup'],
-                $moteur_w->seuilHsup($fk_user),
+                $type,
+                $minutes,
+                $seuil,
                 $texte,
                 'EMPLOYE',
                 (int) $user->id
@@ -148,11 +168,22 @@ foreach ($recap['days'] as $j) {
 // Les justifications déjà saisies sur le mois, en une requête.
 $justifs = $moteur->getJustificationsMois($fk_user, $month, $year);
 
-// Journées appelant une justification et n'en ayant pas encore.
+// Écarts appelant une justification et n'en ayant pas encore.
+//
+// La clé est (jour, type) et non le jour seul : une même journée peut porter
+// un retard ET un dépassement — arriver vingt minutes en retard et repartir
+// cinquante minutes plus tard suffit. Indexer par jour ferait disparaître le
+// second, c'est-à-dire cacher au salarié une partie de ce qu'on attend de lui.
+// Le retard passe avant le dépassement, ici comme sur les marqueurs : il porte
+// sur l'arrivée, donc sur le début de la journée. C'est aussi lui que la
+// fenêtre ouvrira d'elle-même sur une journée qui porte les deux.
 $a_justifier = [];
 foreach ($recap['days'] as $ymd => $j) {
+    if (!empty($j['retard_justifiable']) && empty($justifs[$ymd]['RETARD'])) {
+        $a_justifier[$ymd . '|RETARD'] = ['ymd' => $ymd, 'type' => 'RETARD', 'jour' => $j];
+    }
     if (!empty($j['hsup_justifiable']) && empty($justifs[$ymd]['HSUP'])) {
-        $a_justifier[$ymd] = $j;
+        $a_justifier[$ymd . '|HSUP'] = ['ymd' => $ymd, 'type' => 'HSUP', 'jour' => $j];
     }
 }
 
@@ -165,8 +196,10 @@ $motif_ferme = dolipointage_motif_mois_ferme($date_start);
 // chacune reste raisonnable, et évite de charger tous les fils de l'année.
 $fils = [];
 foreach ($justifs as $ymd => $par_type) {
-    if (!empty($par_type['HSUP'])) {
-        $fils[$ymd] = $moteur->getFil($par_type['HSUP']['rowid']);
+    foreach (['HSUP', 'RETARD'] as $type) {
+        if (!empty($par_type[$type])) {
+            $fils[$ymd . '|' . $type] = $moteur->getFil($par_type[$type]['rowid']);
+        }
     }
 }
 
@@ -228,13 +261,30 @@ print '</div>';
 
 // ── Bandeau : ce qui reste à justifier ────────────────────────────────
 if (!empty($a_justifier)) {
-    $n = count($a_justifier);
-    print '<div class="me-note"><b>' . $n . ' journée' . ($n > 1 ? 's' : '')
-        . ' dépasse' . ($n > 1 ? 'nt' : '') . ' votre horaire prévu de plus de '
-        . $seuil . ' minutes.</b> ';
+    // Le bandeau compte des ÉCARTS, pas des journées : une même journée peut en
+    // porter deux. Annoncer « 1 journée » alors que deux explications sont
+    // attendues laisserait le salarié croire qu'il a terminé après la première.
+    $n_hsup   = 0;
+    $n_retard = 0;
+    foreach ($a_justifier as $x) {
+        if ($x['type'] === 'RETARD') { $n_retard++; } else { $n_hsup++; }
+    }
+    $n = $n_hsup + $n_retard;
+
+    $quoi = [];
+    if ($n_retard > 0) {
+        $quoi[] = '<b>' . $n_retard . ' retard' . ($n_retard > 1 ? 's' : '') . '</b>';
+    }
+    if ($n_hsup > 0) {
+        $quoi[] = '<b>' . $n_hsup . ' dépassement' . ($n_hsup > 1 ? 's' : '')
+            . ' de plus de ' . $seuil . ' minutes</b>';
+    }
+
+    print '<div class="me-note">Votre mois comporte ' . implode(' et ', $quoi)
+        . ' sans explication. ';
     if ($mois_ouvert) {
-        print ($n > 1 ? 'Elles sont signalées' : 'Elle est signalée') . ' ci-dessous : '
-            . 'indiquez la raison en cliquant sur <b>Expliquer</b>.';
+        print ($n > 1 ? 'Ils sont signalés' : 'Il est signalé') . ' ci-dessous : '
+            . 'indiquez la raison en cliquant sur le repère de la ligne.';
     } else {
         print dol_escape_htmltag($motif_ferme);
     }
@@ -312,18 +362,32 @@ foreach ($recap['days'] as $ymd => $j) {
     // Espace insécable : sans elle le marqueur colle au quantième, la marge CSS
     // ne suffisant pas toujours selon le thème. Même correctif que pour le
     // marqueur « horaires par planning » de Paramètres employés.
-    $ja = isset($justifs[$ymd]['HSUP']) ? $justifs[$ymd]['HSUP'] : null;
+    //
+    // Deux marqueurs possibles sur la même ligne, un par type. Le retard vient
+    // en premier : il porte sur l'arrivée, donc sur le début de la journée.
+    $marqueurs = [
+        'RETARD' => ['lib' => 'retard',      'justifiable' => !empty($j['retard_justifiable'])],
+        'HSUP'   => ['lib' => 'dépassement', 'justifiable' => !empty($j['hsup_justifiable'])],
+    ];
 
-    if ($ja !== null) {
-        print '&nbsp;<a href="#" class="me-flag me-ok" onclick="meFil(\'' . $ymd . '\'); return false;">'
-            . 'expliqué' . ($ja['nb_msg'] > 1 ? ' (' . (int) $ja['nb_msg'] . ')' : '') . '</a>';
-    } elseif (!empty($j['hsup_justifiable'])) {
-        if ($mois_ouvert) {
-            print '&nbsp;<a href="#" class="me-flag" onclick="meFil(\'' . $ymd . '\'); return false;">à expliquer</a>';
-        } else {
-            // Bouton inerte plutôt qu'absent : sans lui, le salarié ne saurait
-            // pas s'il s'agit d'un défaut ou d'une règle.
-            print '&nbsp;<span class="me-flag me-off" title="' . dol_escape_htmltag($motif_ferme) . '">mois clos</span>';
+    foreach ($marqueurs as $type => $m) {
+        $ja  = isset($justifs[$ymd][$type]) ? $justifs[$ymd][$type] : null;
+        $cle = $ymd . '|' . $type;
+
+        if ($ja !== null) {
+            print '&nbsp;<a href="#" class="me-flag me-ok" onclick="meFil(\'' . $cle . '\'); return false;">'
+                . dol_escape_htmltag($m['lib']) . ' expliqué'
+                . ($ja['nb_msg'] > 1 ? ' (' . (int) $ja['nb_msg'] . ')' : '') . '</a>';
+        } elseif ($m['justifiable']) {
+            if ($mois_ouvert) {
+                print '&nbsp;<a href="#" class="me-flag" onclick="meFil(\'' . $cle . '\'); return false;">'
+                    . dol_escape_htmltag($m['lib']) . ' à expliquer</a>';
+            } else {
+                // Bouton inerte plutôt qu'absent : sans lui, le salarié ne saurait
+                // pas s'il s'agit d'un défaut ou d'une règle.
+                print '&nbsp;<span class="me-flag me-off" title="' . dol_escape_htmltag($motif_ferme) . '">'
+                    . dol_escape_htmltag($m['lib']) . ' — mois clos</span>';
+            }
         }
     }
     print '</td>';
@@ -373,34 +437,63 @@ print '<br><div class="opacitymedium" style="font-size:11px">'
 // justifications par mois, et une page qui se suffit à elle-même est plus
 // simple à vérifier qu'un aller-retour de plus.
 // ─────────────────────────────────────────────────────────────────────
+// Une entrée par (jour, type). Deux fils séparés sur une journée mixte : un
+// salarié qui explique son retard n'explique pas son dépassement, et mêler les
+// deux rendrait le fil illisible le jour où il faudrait s'y référer.
+$libelles = [
+    'RETARD' => [
+        'quoi'  => 'Retard constaté',
+        'quand' => 'à votre arrivée',
+    ],
+    'HSUP' => [
+        'quoi'  => 'Dépassement constaté',
+        'quand' => 'sur la journée',
+    ],
+];
+
 $jeu = [];
 foreach ($recap['days'] as $ymd => $j) {
-    $ja  = isset($justifs[$ymd]['HSUP']) ? $justifs[$ymd]['HSUP'] : null;
-    if ($ja === null && empty($j['hsup_justifiable'])) { continue; }
+    foreach (['RETARD', 'HSUP'] as $type) {
+        $ja = isset($justifs[$ymd][$type]) ? $justifs[$ymd][$type] : null;
 
-    $lignes_fil = '';
-    if ($ja !== null && !empty($fils[$ymd])) {
-        foreach ($fils[$ymd] as $m) {
-            $qui = ($m['origine'] === 'EMPLOYE') ? 'Vous' : dol_escape_htmltag($m['auteur']) . ' — responsable';
-            $lignes_fil .= '<div class="me-msg">'
-                . '<div class="me-msg-h">' . $qui . ' · '
-                . dol_print_date($db->jdate($m['date_creation']), 'dayhour')
-                . ($m['retouche'] ? ' <span style="color:#c0392b" title="Cette entrée a été modifiée en base après sa création">· modifiée</span>' : '')
-                . '</div>'
-                . '<div>' . nl2br(dol_escape_htmltag($m['texte'])) . '</div>'
-                . '</div>';
+        $justifiable = ($type === 'HSUP')
+            ? !empty($j['hsup_justifiable'])
+            : !empty($j['retard_justifiable']);
+
+        if ($ja === null && !$justifiable) { continue; }
+
+        $cle        = $ymd . '|' . $type;
+        $lignes_fil = '';
+        if ($ja !== null && !empty($fils[$cle])) {
+            foreach ($fils[$cle] as $m) {
+                $qui = ($m['origine'] === 'EMPLOYE') ? 'Vous' : dol_escape_htmltag($m['auteur']) . ' — responsable';
+                $lignes_fil .= '<div class="me-msg">'
+                    . '<div class="me-msg-h">' . $qui . ' · '
+                    . dol_print_date($db->jdate($m['date_creation']), 'dayhour')
+                    . ($m['retouche'] ? ' <span style="color:#c0392b" title="Cette entrée a été modifiée en base après sa création">· modifiée</span>' : '')
+                    . '</div>'
+                    . '<div>' . nl2br(dol_escape_htmltag($m['texte'])) . '</div>'
+                    . '</div>';
+            }
         }
-    }
 
-    $jeu[$ymd] = [
-        'titre'   => $jours_fr[(int) date('N', strtotime($ymd))] . ' ' . date('d/m/Y', strtotime($ymd)),
-        'ecart'   => ($ja !== null)
-            ? dolipointage_format_duration($ja['minutes'])
-            : dolipointage_format_duration((int) $j['heures_sup']),
-        'fige'    => ($ja !== null),
-        'fil'     => $lignes_fil,
-        'ouvert'  => $mois_ouvert ? 1 : 0,
-    ];
+        // Le montant affiché est celui figé s'il existe, sinon celui du moment.
+        $minutes = ($ja !== null)
+            ? (int) $ja['minutes']
+            : (($type === 'HSUP') ? (int) $j['heures_sup'] : (int) $j['retard_minutes']);
+
+        $jeu[$cle] = [
+            'titre'   => $jours_fr[(int) date('N', strtotime($ymd))] . ' ' . date('d/m/Y', strtotime($ymd)),
+            'quoi'    => $libelles[$type]['quoi'],
+            'quand'   => $libelles[$type]['quand'],
+            'ecart'   => dolipointage_format_duration($minutes),
+            'fige'    => ($ja !== null),
+            'type'    => $type,
+            'jour'    => $ymd,
+            'fil'     => $lignes_fil,
+            'ouvert'  => $mois_ouvert ? 1 : 0,
+        ];
+    }
 }
 
 print <<<CSS2
@@ -431,6 +524,9 @@ print '<input type="hidden" name="action" value="justifier">';
 print '<input type="hidden" name="month" value="' . $month . '">';
 print '<input type="hidden" name="year"  value="' . $year . '">';
 print '<input type="hidden" name="jour"  id="me-jour" value="">';
+// Le type accompagne le jour : c'est lui qui distingue les deux fils d'une même
+// journée. Il est revalidé côté serveur, comme tout le reste.
+print '<input type="hidden" name="type"  id="me-type" value="">';
 print '<div id="me-saisie">';
 print '<label style="font-size:12px;font-weight:600" for="me-texte">Votre explication</label>';
 print '<textarea name="texte" id="me-texte" maxlength="500" placeholder="Ex. : intervention urgente sur un véhicule client"></textarea>';
@@ -448,16 +544,16 @@ print <<<JS
 <script>
 var meData = {$jeu_json};
 
-function meFil(ymd) {
-    var d = meData[ymd];
+function meFil(cle) {
+    var d = meData[cle];
     if (!d) { return; }
     document.getElementById('me-titre').textContent = d.titre;
     document.getElementById('me-ecart').innerHTML =
-        (d.fige
-            ? 'Dépassement constaté : <b>' + d.ecart + '</b> — figé au moment de votre explication.'
-            : 'Dépassement constaté : <b>' + d.ecart + '</b>.');
+        d.quoi + ' ' + d.quand + ' : <b>' + d.ecart + '</b>'
+        + (d.fige ? ' — figé au moment de votre explication.' : '.');
     document.getElementById('me-fil').innerHTML = d.fil || '';
-    document.getElementById('me-jour').value = ymd;
+    document.getElementById('me-jour').value = d.jour;
+    document.getElementById('me-type').value = d.type;
     document.getElementById('me-texte').value = '';
     // Mois clos : on montre le fil, on ne propose pas d'écrire.
     document.getElementById('me-saisie').style.display = d.ouvert ? '' : 'none';
@@ -481,8 +577,10 @@ document.getElementById('me-form').addEventListener('submit', function (e) {
 // utilisateurs de l'instance, à chaque connexion.
 JS;
 
+// Clé (jour, type), et non le jour seul : sur une journée mixte, la fenêtre
+// s'ouvre sur le retard, et le dépassement reste signalé par son marqueur.
 $premier = '';
-foreach ($a_justifier as $ymd => $j) { $premier = $ymd; break; }
+foreach ($a_justifier as $cle => $x) { $premier = $cle; break; }
 if ($premier !== '' && $mois_ouvert) {
     // Appel direct, sans écouteur 'load'. Ce script est écrit APRÈS le balisage
     // de la fenêtre : tout ce dont meFil a besoin est déjà dans le document.
