@@ -452,7 +452,7 @@ if (!$existing) {
     // N'existe pas → INSERT
     $this->db->query("INSERT INTO " . MAIN_DB_PREFIX . "const"
         . " (name, value, type, visible, note, entity)"
-        . " VALUES ('DOLIPOINTAGE_API_KEY', '" . $this->db->escape($new_key) . "', 'chaine', 0, 'Clé API n8n', " . (int)$conf->entity . ")");
+        . " VALUES ('DOLIPOINTAGE_API_KEY', '" . $this->db->escape($new_key) . "', 'chaine', 0, 'Cle API de la pointeuse NFC', " . (int)$conf->entity . ")");
 } elseif (empty($existing->value)) {
     // Existe mais vide → UPDATE
     $this->db->query("UPDATE " . MAIN_DB_PREFIX . "const"

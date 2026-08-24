@@ -49,7 +49,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     reply(405, ['ok' => false, 'status' => 'METHOD', 'message' => 'POST requis']);
 }
 
-// ── 2. Vérification de la clé (même mécanisme que api_manquants) ─────
+// ── 2. Vérification de la clé — seul consommateur de DOLIPOINTAGE_API_KEY
+// depuis la suppression d'api_manquants.php le 24/08/2026.
 $key_provided = GETPOST('key', 'alphanohtml');
 $key_secret   = getDolGlobalString('DOLIPOINTAGE_API_KEY', '');
 // La constante est chiffrée au repos (nom contenant "KEY") et getDolGlobalString
