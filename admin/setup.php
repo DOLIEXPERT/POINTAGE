@@ -27,7 +27,12 @@ if ($action === 'update' && $user->hasRight('dolipointage', 'administrer')) {
     $error = 0;
 
     $mode_journee      = GETPOST('DOLIPOINTAGE_MODE_JOURNEE',      'int');
-    $pause_active      = GETPOST('DOLIPOINTAGE_PAUSE_ACTIVE',      'int');
+    // DOLIPOINTAGE_PAUSE_ACTIVE n'est PAS lue ici, et ce n'est pas un oubli.
+    // Elle est rendue plus bas par ajax_constantonoff(), qui écrit la constante
+    // directement au clic : ce n'est donc pas un champ du formulaire, et il ne
+    // part pas au POST. La lire rendait toujours 0, et l'enregistrement
+    // éteignait la déduction de pause à chaque passage sur cet écran — y
+    // compris juste après que quelqu'un l'ait activée.
     $pause_duree       = GETPOST('DOLIPOINTAGE_PAUSE_DUREE',       'int');
     $pause_seuil       = GETPOST('DOLIPOINTAGE_PAUSE_SEUIL',       'int');
     $retard_defaut     = GETPOST('DOLIPOINTAGE_RETARD_DEFAUT',     'int');
@@ -57,7 +62,9 @@ if ($action === 'update' && $user->hasRight('dolipointage', 'administrer')) {
 
     if (!$error) {
         dolibarr_set_const($db, 'DOLIPOINTAGE_MODE_JOURNEE',    $mode_journee,    'chaine', 0, '', $conf->entity);
-        dolibarr_set_const($db, 'DOLIPOINTAGE_PAUSE_ACTIVE',    $pause_active,    'yesno',  0, '', $conf->entity);
+        // Pas d'écriture de PAUSE_ACTIVE : son interrupteur s'en charge seul.
+        // Deux écritures concurrentes sur la même constante, dont une aveugle,
+        // c'est la garantie que la plus bête gagne.
         dolibarr_set_const($db, 'DOLIPOINTAGE_PAUSE_DUREE',     $pause_duree,     'chaine', 0, '', $conf->entity);
         dolibarr_set_const($db, 'DOLIPOINTAGE_PAUSE_SEUIL',     $pause_seuil,     'chaine', 0, '', $conf->entity);
         dolibarr_set_const($db, 'DOLIPOINTAGE_RETARD_DEFAUT',   $retard_defaut,   'chaine', 0, '', $conf->entity);
