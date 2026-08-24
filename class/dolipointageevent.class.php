@@ -651,13 +651,13 @@ class DolipointageEvent
     /**
      * Heure à laquelle l'employé était attendu ce jour-là, pour cette section.
      *
-     * Le planning fait foi ; l'ancienne configuration individuelle
-     * (heure_entree_matin / _aprem) ne sert plus que de repli pour les employés
-     * dont le planning n'est pas encore saisi.
+     * Le planning fait seul foi. L'ancienne configuration individuelle
+     * (heure_entree_matin / _aprem) ne détermine plus aucun retard.
      *
-     * Retourne null quand le jour n'est pas planifié : on ne peut pas être en
-     * retard sur un horaire qui n'existe pas. Un samedi de rattrapage ne
-     * déclenche donc aucune alerte, quelle que soit l'heure d'arrivée.
+     * Retourne null dans les deux cas où rien n'était attendu : le jour n'est
+     * pas planifié — un samedi de rattrapage ne déclenche donc aucune alerte,
+     * quelle que soit l'heure d'arrivée — ou l'employé n'a pas de planning du
+     * tout, auquel cas on ignore simplement à quelle heure il devait venir.
      *
      * @param  int    $fk_user  ID utilisateur
      * @param  string $section  'UNIQUE', 'MATIN' ou 'APREM'
@@ -681,13 +681,26 @@ class DolipointageEvent
             return $planning['creneaux'][$index]['debut'];
         }
 
-        if ($section === 'APREM') {
-            return $this->heureReprise($conf_emp);
-        }
-
-        $h = substr((string) ($conf_emp['heure_entree_matin'] ?? ''), 0, 5);
-
-        return ($h === '') ? '08:00' : $h;
+        // ── Aucun planning saisi pour cet employé ────────────────────────
+        //
+        // On ignore à quelle heure il est attendu, donc on ne juge pas.
+        //
+        // Cette branche retournait auparavant heure_entree_matin, c'est-à-dire
+        // 08:00 par défaut, SANS jamais consulter $planning['planifie'] : tout
+        // badgeage produisait un retard, y compris le samedi et le dimanche.
+        // Relevé le 24/08/2026 en production — une entrée du dimanche 23/08 à
+        // 17:28 portait « 9h 28min de retard », et neuf employés sur dix
+        // n'avaient aucun planning.
+        //
+        // Le drapeau RETARD est écrit en base et alimente un document de paie :
+        // il ne doit pas reposer sur un horaire que personne n'a convenu.
+        // C'est la règle déjà retenue pour la justification des heures
+        // supplémentaires, désactivée sur le repli pour la même raison.
+        //
+        // Conséquence assumée : les champs « Heure arrivée » de l'écran
+        // Paramètres employés ne déterminent plus aucun retard. Le bandeau de
+        // cet écran le dit.
+        return null;
     }
 
     /**

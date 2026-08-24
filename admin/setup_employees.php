@@ -166,11 +166,13 @@ if (empty($employees)) {
     llxFooter(); $db->close(); exit;
 }
 
-// Portée réelle de cet écran depuis la mise en service des plannings
-$msg_portee = 'Les horaires des employés disposant d\'un planning hebdomadaire sont définis dans '
-    . 'l\'onglet <a href="planning.php">Plannings prévisionnels</a>. '
-    . 'Les champs <b>Heure arrivée</b> et <b>Durée journée théorique</b> ci-dessous '
-    . 'ne s\'appliquent qu\'aux employés sans planning.';
+// Portée réelle de cet écran depuis la mise en service des plannings, et
+// depuis que le retard ne se calcule plus que sur un créneau de planning.
+$msg_portee = '<b>Les retards ne se calculent que sur un planning.</b> '
+    . 'L\'heure attendue vient du créneau du jour, saisi dans l\'onglet '
+    . '<a href="planning.php">Plannings prévisionnels</a>. '
+    . 'Un employé sans planning ne peut plus être déclaré en retard : on ne '
+    . 'juge pas une arrivée contre un horaire qui n\'a pas été convenu.';
 if ($nb_planifies > 0) {
     $msg_portee .= '<br><span class="opacitymedium">' . $nb_planifies . ' employé'
         . ($nb_planifies > 1 ? 's ont' : ' a') . ' un planning : '
@@ -178,10 +180,16 @@ if ($nb_planifies > 0) {
         . ' ci-dessous.</span>';
 } else {
     $msg_portee .= '<br><span class="opacitymedium">Aucun planning n\'est saisi à ce jour : '
-        . 'les valeurs ci-dessous s\'appliquent donc à tous les employés.</span>';
+        . 'aucun retard ne peut donc être détecté.</span>';
 }
-$msg_portee .= '<br><span class="opacitymedium">La tolérance de retard et les alertes '
-    . 'restent pilotées ici pour tout le monde.</span>';
+// Dire ce qui reste piloté ici évite de laisser croire que l'écran ne sert
+// plus à rien — trois de ses cinq colonnes gouvernent encore un calcul.
+$msg_portee .= '<br><span class="opacitymedium">Restent pilotées ici : la '
+    . '<b>tolérance de retard</b> et les <b>alertes</b>, pour les employés '
+    . 'ayant un planning ; la <b>durée journée théorique</b>, qui sert d\'horaire '
+    . 'de référence aux employés sans planning ; et l\'<b>heure d\'arrivée '
+    . 'après-midi</b>, qui leur sert de bascule entre matin et après-midi à la '
+    . 'pointeuse.</span>';
 print info_admin($msg_portee, 0, 0, 'warning');
 
 // Info mode journée
