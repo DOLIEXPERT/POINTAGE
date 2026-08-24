@@ -43,6 +43,8 @@ print '<code>' . MAIN_DB_PREFIX . 'dolipointage_conges</code><br>';
 print '<code>' . MAIN_DB_PREFIX . 'dolipointage_planning</code><br>';
 print '<code>' . MAIN_DB_PREFIX . 'dolipointage_scenario</code><br>';
 print '<code>' . MAIN_DB_PREFIX . 'dolipointage_user_config</code><br>';
+print '<code>' . MAIN_DB_PREFIX . 'dolipointage_justification</code><br>';
+print '<code>' . MAIN_DB_PREFIX . 'dolipointage_justification_msg</code><br>';
 print '<code>' . MAIN_DB_PREFIX . 'dolipointage_config</code> <span class="opacitymedium">(inutilisée)</span>';
 print '</td></tr>';
 print '</table>';

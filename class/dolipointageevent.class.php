@@ -1097,6 +1097,7 @@ class DolipointageEvent
                 'complet'    => $calc['complet'],
                 'retard'     => $calc['retard'],
                 'heures_sup' => $calc['heures_sup'],
+                'hsup_justifiable' => $calc['hsup_justifiable'],
                 'ecart_jour' => $calc['ecart_jour'],
                 'scenario'   => $calc['scenario'],
                 'source'     => $calc['source'],
@@ -1409,6 +1410,22 @@ class DolipointageEvent
             'absence'    => ($planning['planifie'] && empty($events_jour) && $conge === null),
             'complet'    => ($travaille > 0 && $ouvertes === 0),
             'heures_sup' => max(0, $travaille - (int) $planning['minutes']),
+            // Cette journée appelle-t-elle une justification du salarié ?
+            //
+            // Notion DISTINCTE de heures_sup, qui reste le dépassement réel et
+            // continue d'alimenter le récapitulatif au chiffre près. Appliquer
+            // le seuil à heures_sup ferait disparaître des écarts de cinq
+            // minutes de documents déjà validés.
+            //
+            // Désactivée sur le repli, sans condition : pour un employé sans
+            // planning, le théorique est un forfait par défaut. Lui demander de
+            // s'expliquer sur un écart mesuré contre un horaire que personne n'a
+            // convenu avec lui n'aurait aucun sens — c'est la règle déjà retenue
+            // pour les retards (SEC-20).
+            'hsup_justifiable' => (
+                $planning['source'] !== 'repli'
+                && max(0, $travaille - (int) $planning['minutes']) > $this->seuilHsup($fk_user)
+            ),
             // Écart SIGNÉ à l'horaire prévu : positif au-delà, négatif en deçà.
             // heures_sup ne retient que les dépassements ; un document qui ne
             // montre que ce que le salarié a donné, jamais ce qui manque,
@@ -1445,7 +1462,7 @@ class DolipointageEvent
 
         $sql = "SELECT heure_entree_matin, heure_entree_aprem,"
             . " seuil_retard_matin, seuil_retard_aprem,"
-            . " duree_journee, alerte_retard"
+            . " duree_journee, alerte_retard, seuil_hsup"
             . " FROM " . MAIN_DB_PREFIX . "dolipointage_user_config"
             . " WHERE fk_user = " . (int) $fk_user
             . " AND entity = " . (int) $conf->entity
@@ -1462,6 +1479,12 @@ class DolipointageEvent
                 'seuil_retard_aprem' => (int) $obj->seuil_retard_aprem,
                 'duree_journee'      => (int) $obj->duree_journee,
                 'alerte_retard'      => (int) $obj->alerte_retard,
+                // NULL est une valeur porteuse de sens ici — « pas de surcharge,
+                // prendre le seuil global » — et se distingue de 0, qui voudrait
+                // dire « tout dépassement doit être justifié ». Pas de cast.
+                'seuil_hsup'         => ($obj->seuil_hsup === null || $obj->seuil_hsup === '')
+                    ? null
+                    : (int) $obj->seuil_hsup,
             ];
         }
         if ($res) {
@@ -1476,7 +1499,28 @@ class DolipointageEvent
             'seuil_retard_aprem' => getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10),
             'duree_journee'      => 480,
             'alerte_retard'      => 1,
+            'seuil_hsup'         => null,
         ];
+    }
+
+    /**
+     * Seuil de dépassement au-delà duquel une justification est demandée, en
+     * minutes, pour cet employé.
+     *
+     * La surcharge individuelle `seuil_hsup` l'emporte quand elle est
+     * renseignée ; à défaut, le seuil global. Une surcharge à 0 est valide et
+     * signifie « tout dépassement, si petit soit-il ».
+     *
+     * @param  int $fk_user ID utilisateur
+     * @return int          Seuil en minutes
+     */
+    public function seuilHsup($fk_user)
+    {
+        $conf_emp = $this->getUserConfig($fk_user);
+
+        return ($conf_emp['seuil_hsup'] !== null)
+            ? (int) $conf_emp['seuil_hsup']
+            : getDolGlobalInt('DOLIPOINTAGE_SEUIL_HSUP', 10);
     }
 
     // ─────────────────────────────────────────────────────────────────

@@ -32,6 +32,8 @@ if ($action === 'update' && $user->hasRight('dolipointage', 'administrer')) {
     $pause_seuil       = GETPOST('DOLIPOINTAGE_PAUSE_SEUIL',       'int');
     $retard_defaut     = GETPOST('DOLIPOINTAGE_RETARD_DEFAUT',     'int');
     $responsable_id    = GETPOST('DOLIPOINTAGE_RESPONSABLE_ID',    'int');
+    $seuil_hsup        = GETPOST('DOLIPOINTAGE_SEUIL_HSUP',        'int');
+    $hsup_grace        = GETPOST('DOLIPOINTAGE_HSUP_JOURS_GRACE',  'int');
     $telegram_token   = GETPOST('DOLIPOINTAGE_TELEGRAM_TOKEN',   'alphanohtml');
     $telegram_chat_id = GETPOST('DOLIPOINTAGE_TELEGRAM_CHAT_ID', 'alphanohtml');
     // Le champ n'affiche plus le jeton, seulement ses quatre derniers
@@ -60,6 +62,13 @@ if ($action === 'update' && $user->hasRight('dolipointage', 'administrer')) {
         dolibarr_set_const($db, 'DOLIPOINTAGE_PAUSE_SEUIL',     $pause_seuil,     'chaine', 0, '', $conf->entity);
         dolibarr_set_const($db, 'DOLIPOINTAGE_RETARD_DEFAUT',   $retard_defaut,   'chaine', 0, '', $conf->entity);
         dolibarr_set_const($db, 'DOLIPOINTAGE_RESPONSABLE_ID',  $responsable_id,  'chaine', 0, '', $conf->entity);
+        // Ces deux constantes sont volontairement ABSENTES du tableau
+        // $this->const du descripteur. Une constante qui y figure est SUPPRIMÉE
+        // à la désactivation du module et recréée à sa valeur par défaut : trois
+        // constantes du module sont déjà dans ce cas, dont le secret HMAC. On
+        // n'en ajoute pas deux de plus.
+        dolibarr_set_const($db, 'DOLIPOINTAGE_SEUIL_HSUP',        $seuil_hsup, 'chaine', 0, '', $conf->entity);
+        dolibarr_set_const($db, 'DOLIPOINTAGE_HSUP_JOURS_GRACE',  $hsup_grace, 'chaine', 0, '', $conf->entity);
         // Jeton laisse intact tant qu'il n'a pas ete explicitement remplace.
         if ($telegram_token_change) {
             dolibarr_set_const($db, 'DOLIPOINTAGE_TELEGRAM_TOKEN', $telegram_token, 'chaine', 0, '', $conf->entity);
@@ -92,6 +101,8 @@ $pause_duree     = getDolGlobalInt('DOLIPOINTAGE_PAUSE_DUREE',     45);
 $pause_seuil     = getDolGlobalInt('DOLIPOINTAGE_PAUSE_SEUIL',     360);
 $retard_defaut   = getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT',   10);
 $responsable_id  = getDolGlobalInt('DOLIPOINTAGE_RESPONSABLE_ID',  1);
+$seuil_hsup      = getDolGlobalInt('DOLIPOINTAGE_SEUIL_HSUP',        10);
+$hsup_grace      = getDolGlobalInt('DOLIPOINTAGE_HSUP_JOURS_GRACE',   5);
 $telegram_token   = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_TOKEN',   '');
 $telegram_chat_id = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_CHAT_ID', '');
 $heure_cron       = getDolGlobalString('DOLIPOINTAGE_HEURE_CRON',        '20:00');
@@ -185,6 +196,29 @@ print '<td>' . $langs->trans('ParamPauseSeuil') . '</td>';
 print '<td><input type="number" name="DOLIPOINTAGE_PAUSE_SEUIL" class="flat" value="' . $pause_seuil . '" min="60" max="720" style="width:80px"> min</td>';
 print '<td class="opacitymedium">La déduction ne s\'applique que si la durée travaillée dépasse ce seuil (défaut : 360 min = 6h)</td>';
 print '</tr>';
+print '</table>';
+
+print '<br>';
+
+// ── Justification des dépassements ────────────────────────────────────
+print '<table class="noborder centpercent">';
+print '<tr class="liste_titre"><td colspan="3"><b>Justification des dépassements</b></td></tr>';
+
+print '<tr class="oddeven">';
+print '<td class="titlefield">Seuil de justification</td>';
+print '<td><input type="number" name="DOLIPOINTAGE_SEUIL_HSUP" class="flat" value="' . $seuil_hsup . '" min="0" max="480" style="width:80px"> min</td>';
+print '<td class="opacitymedium">Au-delà de ce dépassement, une justification est demandée au salarié. '
+    . 'Surchargeable employé par employé. '
+    . '<b>Sans effet sur les employés sans planning</b> : leur horaire théorique est un forfait par défaut.</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>Délai après la fin du mois</td>';
+print '<td><input type="number" name="DOLIPOINTAGE_HSUP_JOURS_GRACE" class="flat" value="' . $hsup_grace . '" min="0" max="31" style="width:80px"> jours</td>';
+print '<td class="opacitymedium">Le mois précédent reste justifiable jusqu\'à ce jour du mois courant. '
+    . 'À zéro, un dépassement du 31 ne serait justifiable que le 31.</td>';
+print '</tr>';
+
 print '</table>';
 
 print '<br>';
