@@ -484,7 +484,11 @@ JS;
 $premier = '';
 foreach ($a_justifier as $ymd => $j) { $premier = $ymd; break; }
 if ($premier !== '' && $mois_ouvert) {
-    print "window.addEventListener('load', function(){ meFil('" . $premier . "'); });\n";
+    // Appel direct, sans écouteur 'load'. Ce script est écrit APRÈS le balisage
+    // de la fenêtre : tout ce dont meFil a besoin est déjà dans le document.
+    // Un écouteur 'load' ne se déclenchait pas — l'événement avait déjà eu lieu
+    // au moment où il s'enregistrait, et la fenêtre ne s'ouvrait jamais.
+    print "meFil('" . $premier . "');\n";
 }
 print "</script>";
 
