@@ -156,8 +156,9 @@ if (!empty($a_justifier)) {
     print '<div class="me-note"><b>' . $n . ' journée' . ($n > 1 ? 's' : '')
         . ' dépasse' . ($n > 1 ? 'nt' : '') . ' votre horaire prévu de plus de '
         . $seuil . ' minutes.</b> '
-        . 'Elles sont signalées ci-dessous. La saisie de la raison sera disponible '
-        . 'prochainement — cet écran ne permet pour l\'instant que la consultation.</div>';
+        . ($n > 1 ? 'Elles sont signalées' : 'Elle est signalée') . ' ci-dessous. '
+        . 'La saisie de la raison sera disponible prochainement — cet écran ne permet '
+        . 'pour l\'instant que la consultation.</div>';
 }
 
 // ── Bandeau : pas de planning saisi ───────────────────────────────────
@@ -228,7 +229,10 @@ foreach ($recap['days'] as $ymd => $j) {
 
     print '<tr class="' . $cls . '">';
     print '<td>' . $jours_fr[(int) date('N', $ts)] . ' ' . date('d', $ts);
-    if (!empty($j['hsup_justifiable'])) { print '<span class="me-flag">à justifier</span>'; }
+    // Espace insécable : sans elle le marqueur colle au quantième, la marge CSS
+    // ne suffisant pas toujours selon le thème. Même correctif que pour le
+    // marqueur « horaires par planning » de Paramètres employés.
+    if (!empty($j['hsup_justifiable'])) { print '&nbsp;<span class="me-flag">à justifier</span>'; }
     print '</td>';
 
     print '<td><span class="me-prevu">' . implode('<br>', array_map('dol_escape_htmltag', $prevu));
