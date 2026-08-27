@@ -179,8 +179,18 @@ foreach ($recap['days'] as $date_d => $j) {
         ];
     }
 
+    // Semaine ISO : lundi = premier jour. La clé sert au regroupement, les deux
+    // bornes servent au libellé — y compris quand elles sortent du mois, ce qui
+    // est justement le cas qu'il faut montrer.
+    $ts_jour   = strtotime($date_d);
+    $lundi     = date('Y-m-d', strtotime('monday this week', $ts_jour));
+    $dimanche  = date('Y-m-d', strtotime('sunday this week', $ts_jour));
+
     $jours_data[] = [
         'date'      => $date_d,
+        'sem_cle'   => $lundi,
+        'sem_debut' => $lundi,
+        'sem_fin'   => $dimanche,
         'label'     => $jours_fr[$j['dow']].' '.substr($date_d, 8, 2),
         'planifie'  => $j['planifie'],
         'futur'     => $j['futur'],
@@ -236,6 +246,9 @@ table{width:100%;border-collapse:collapse;font-size:11px}
 th{background:#1B3A6B;color:#fff;padding:6px 8px;text-align:center;border:1px solid #0f2548}
 td{padding:5px 8px;border:1px solid #ddd;text-align:center}
 td.day-label{text-align:left;font-weight:600}
+tr.semaine td{background:#eef2f7;font-weight:700;border-top:1px solid #c9d4e2;border-bottom:1px solid #c9d4e2}
+.sem-partielle{font-weight:400;color:#92400e;font-size:9px}
+.note-semaines{font-size:9px;color:#666;margin:6px 2px 0;line-height:1.5}
 
 tr.weekend td{background:#f0f0f0;color:#aaa}
 tr.absent  td{background:#fff0f0;color:#c0392b}
@@ -344,7 +357,49 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             </tr>
         </thead>
         <tbody>
-        <?php foreach ($jours_data as $jr): ?>
+        <?php
+        // Sous-totaux hebdomadaires — demande du client du 26/08.
+        //
+        // Les semaines découpent le mois EXACTEMENT : chaque journée appartient
+        // à une semaine et une seule, aucune n'est comptée deux fois. Les
+        // sous-totaux s'additionnent donc au total du mois, qui reste la somme
+        // des journées du mois, avec ses vraies dates.
+        //
+        // Ce qui est tronqué, c'est la SEMAINE, pas l'addition : celle du 31/08
+        // au 06/09 n'apparaît sur le récapitulatif d'août que pour son lundi.
+        // Le libellé le dit, sinon on croit à un oubli.
+        $sem_minutes = [];
+        $sem_jours   = [];
+        $sem_fin     = [];
+        foreach ($jours_data as $jr_s) {
+            $k = $jr_s['sem_cle'];
+            if (!isset($sem_minutes[$k])) {
+                $sem_minutes[$k] = 0;
+                $sem_jours[$k]   = 0;
+                $sem_fin[$k]     = $jr_s['sem_fin'];
+            }
+            $sem_minutes[$k] += (int) $jr_s['minutes'];
+            $sem_jours[$k]++;
+        }
+        $sem_precedente = null;
+        ?>
+        <?php foreach ($jours_data as $i_jr => $jr): ?>
+            <?php
+            // Le sous-total se pose AVANT la première ligne de la semaine
+            // suivante, et après la dernière ligne du tableau.
+            if ($sem_precedente !== null && $jr['sem_cle'] !== $sem_precedente):
+                $k = $sem_precedente;
+            ?>
+                <tr class="semaine">
+                    <td class="day-label" colspan="6">Semaine du <?= dol_print_date(strtotime($k), 'day') ?>
+                        au <?= dol_print_date(strtotime($sem_fin[$k]), 'day') ?><?php
+                        // 7 jours attendus ; moins, c'est que le mois coupe la semaine.
+                        if ($sem_jours[$k] < 7): ?> <span class="sem-partielle">semaine à cheval — <?= (int) $sem_jours[$k] ?> jour<?= $sem_jours[$k] > 1 ? 's' : '' ?> sur ce mois</span><?php endif; ?></td>
+                    <td><?= dolipointage_format_duration($sem_minutes[$k]) ?></td>
+                    <td></td>
+                </tr>
+            <?php endif; ?>
+            <?php $sem_precedente = $jr['sem_cle']; ?>
             <?php
             // Le week-end n'est plus une catégorie : ce qui distingue une ligne,
             // c'est d'être planifiée ou non. Un samedi travaillé s'affiche comme
@@ -421,6 +476,15 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
                 </td>
             </tr>
         <?php endforeach; ?>
+        <?php if ($sem_precedente !== null): $k = $sem_precedente; ?>
+            <tr class="semaine">
+                <td class="day-label" colspan="6">Semaine du <?= dol_print_date(strtotime($k), 'day') ?>
+                    au <?= dol_print_date(strtotime($sem_fin[$k]), 'day') ?><?php
+                    if ($sem_jours[$k] < 7): ?> <span class="sem-partielle">semaine à cheval — <?= (int) $sem_jours[$k] ?> jour<?= $sem_jours[$k] > 1 ? 's' : '' ?> sur ce mois</span><?php endif; ?></td>
+                <td><?= dolipointage_format_duration($sem_minutes[$k]) ?></td>
+                <td></td>
+            </tr>
+        <?php endif; ?>
         </tbody>
         <tfoot>
             <tr class="totals">
@@ -433,6 +497,16 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             </tr>
         </tfoot>
     </table>
+
+    <?php /* La phrase qui evite qu'on prenne une troncature pour une erreur.
+             Les sous-totaux s'additionnent bien au total : chaque journee
+             appartient a une semaine et une seule. C'est la SEMAINE qui est
+             coupee par le mois, pas l'addition. */ ?>
+    <div class="note-semaines">
+        Les sous-totaux hebdomadaires s'additionnent au total du mois. Une semaine
+        à cheval sur deux mois n'apparaît ici que pour ses journées de ce mois-ci —
+        les autres figurent sur le récapitulatif du mois voisin.
+    </div>
 
     <!-- Résumé -->
     <div class="summary">
