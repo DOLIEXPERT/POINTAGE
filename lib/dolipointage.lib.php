@@ -128,6 +128,44 @@ function dolipointage_format_duration($minutes)
 }
 
 /**
+ * Une durée en centièmes d'heure : 90 minutes → « 1,50 ».
+ *
+ * LA RÈGLE D'ARRONDI, ET ELLE N'EST PAS NÉGOCIABLE
+ *
+ * On additionne des MINUTES, et on ne convertit qu'UNE SEULE FOIS, à la fin.
+ *
+ * 1h20 vaut 1,3333 centième. Convertir chaque journée puis additionner les
+ * arrondis fait dériver le total de plusieurs minutes sur un mois — sur un
+ * document qui accompagne la paie. Cette fonction ne doit donc JAMAIS être
+ * appelée sur une valeur destinée à être additionnée ensuite : elle s'applique
+ * à un total déjà constitué.
+ *
+ * La virgule est le séparateur décimal français. Tout export qui l'utilise doit
+ * séparer ses colonnes par autre chose qu'une virgule — le point-virgule.
+ *
+ * @param  int    $minutes Durée en minutes
+ * @return string          Deux décimales, virgule décimale
+ */
+function dolipointage_format_centiemes($minutes)
+{
+    return number_format(((int) $minutes) / 60, 2, ',', '');
+}
+
+/**
+ * Une durée dans le format demandé par l'utilisateur.
+ *
+ * @param  int    $minutes Durée en minutes
+ * @param  string $format  'centiemes' ou n'importe quoi d'autre pour h/min
+ * @return string
+ */
+function dolipointage_format_duree($minutes, $format = 'hm')
+{
+    return ($format === 'centiemes')
+        ? dolipointage_format_centiemes($minutes)
+        : dolipointage_format_duration($minutes);
+}
+
+/**
  * Vérifie si le module DOLIPOINTAGE est activé
  *
  * @return bool

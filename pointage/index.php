@@ -373,12 +373,27 @@ for ($y = (int)date('Y')-1; $y <= (int)date('Y')+1; $y++) {
 }
 print '</select>';
 print '<button type="submit" class="dp-btn-primary">Afficher</button>';
+
+// Format des durées, pour tous les exports de cet écran. Demande du client du
+// 26/08 : « en centièmes d'heure ou en heures normales (1,5 heure = 1h30) ».
+$format_export = (GETPOST('format', 'alpha') === 'centiemes') ? 'centiemes' : 'hm';
+print '<select name="format" title="Format des durées dans les exports">';
+print '<option value="hm"' . ($format_export === 'hm' ? ' selected' : '') . '>heures et minutes</option>';
+print '<option value="centiemes"' . ($format_export === 'centiemes' ? ' selected' : '') . '>centièmes d\'heure</option>';
+print '</select>';
+
 // Export de la synthèse du mois affiché, tous employés confondus. Les chiffres
 // sont ceux de cet écran : l'export appelle la même méthode de calcul.
-print '<a href="export_csv.php?filter_month=' . (int) $filter_month . '&filter_year=' . (int) $filter_year . '"'
-    . ' class="dp-btn-primary" style="text-decoration:none;margin-left:8px;display:inline-flex;align-items:center;"'
+//
+// BOUTON DE SOUMISSION, ET NON PLUS LIEN. Un lien portait le mois DÉJÀ CHARGÉ :
+// changer le sélecteur sans cliquer « Afficher » exportait le mois précédent,
+// sans que rien ne le signale. Le chef de projet a exporté août en croyant
+// exporter juillet. formaction envoie les sélecteurs tels qu'ils sont à
+// l'écran — le bouton ne peut plus mentir sur ce qu'il exporte.
+print '<button type="submit" formaction="export_csv.php" class="dp-btn-primary"'
+    . ' style="margin-left:8px"'
     . ' title="Une ligne par employé : heures théoriques et réalisées, solde, absences, congés, retards">'
-    . 'Exporter CSV</a>';
+    . 'Exporter CSV</button>';
 print '</div>';
 print '</form>';
 print '</div>';
@@ -669,6 +684,13 @@ print '<td><div class="dp-bar-wrap"><div class="dp-bar-bg"><div class="dp-bar-fg
         print '<td><div class="dp-actions">';
         print '<a href="list.php?filter_user='.$uid.'&filter_date='.date('Y-m-d').'" class="butAction" style="font-size:13px;padding:6px 14px;">Pointages</a>';
         print '<a href="recap.php?fk_user='.$uid.'&month='.$filter_month.'&year='.$filter_year.'" class="butAction" style="font-size:13px;padding:6px 14px;">PDF</a>';
+        // Le même document en CSV — « laisser le choix possible », demande du
+        // 26/08. Mêmes journées, mêmes sous-totaux de semaine, mêmes chiffres :
+        // c'est le récapitulatif, dans un format qui s'additionne.
+        print '<a href="export_csv.php?fk_user='.$uid.'&filter_month='.$filter_month
+            . '&filter_year='.$filter_year.'&format='.dol_escape_htmltag($format_export).'"'
+            . ' class="butAction" style="font-size:13px;padding:6px 14px;"'
+            . ' title="Le détail du mois, jour par jour, avec les sous-totaux hebdomadaires">CSV</a>';
         // Paramètres de l'employé : planning prévisionnel et périmètre du pointage
         if ($user->hasRight('dolipointage', 'parametrer_employes')) {
             print '<a href="../admin/planning.php?fk_user='.$uid.'" class="dp-btn-sm"'

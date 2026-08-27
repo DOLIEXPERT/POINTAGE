@@ -1,11 +1,18 @@
 <?php
 /* Copyright (C) 2026 DOLIEXPERT
- * DOLIPOINTAGE — Export CSV de la synthèse mensuelle, tous employés
+ * DOLIPOINTAGE — Export CSV
  *
- * Une ligne par employé pour le mois demandé : jours planifiés, heures
- * théoriques et réalisées, solde, absences, congés, retards, dépassements.
+ * DEUX EXPORTS DANS UN SEUL FICHIER
  *
- * URL : pointage/export_csv.php?filter_month=7&filter_year=2026
+ *   sans fk_user  → la synthèse du mois, une ligne par employé
+ *   avec fk_user  → le détail d'un employé, une ligne par jour et un
+ *                   sous-total par semaine
+ *
+ * Le second est le pendant du récapitulatif PDF : mêmes journées, mêmes
+ * chiffres, mêmes sous-totaux — demande du client du 26/08, « export PDF ou CSV,
+ * laisser le choix possible ».
+ *
+ * URL : pointage/export_csv.php?filter_month=7&filter_year=2026[&fk_user=12][&format=centiemes]
  *
  * Les chiffres sont produits par getRecapMensuel(), la MÊME méthode que le
  * tableau de bord et le récapitulatif mensuel : un export qui recalculerait de
@@ -30,11 +37,23 @@ if (empty($conf->dolipointage->enabled))      { accessforbidden('Module DOLIPOIN
 // ─────────────────────────────────────────────────────────────────────
 $filter_month = (int) (GETPOST('filter_month', 'int') ?: date('m'));
 $filter_year  = (int) (GETPOST('filter_year',  'int') ?: date('Y'));
+$fk_user_seul = (int) GETPOST('fk_user', 'int');
+$format       = (GETPOST('format', 'alpha') === 'centiemes') ? 'centiemes' : 'hm';
+
 if ($filter_month < 1 || $filter_month > 12) { $filter_month = (int) date('m'); }
 if ($filter_year  < 2000 || $filter_year > 2100) { $filter_year = (int) date('Y'); }
 
 $date_start = sprintf('%04d-%02d-01', $filter_year, $filter_month);
 $date_end   = date('Y-m-t', mktime(0, 0, 0, $filter_month, 1, $filter_year));
+
+$mois_fr  = ['', 'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
+             'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
+$jours_fr = [1 => 'Lun', 2 => 'Mar', 3 => 'Mer', 4 => 'Jeu', 5 => 'Ven', 6 => 'Sam', 7 => 'Dim'];
+
+// Le libellé de la colonne dit dans quelle unité on lit. Sans lui, « 6,70 » et
+// « 6h 42min » se ressemblent assez pour qu'on additionne l'un en croyant
+// l'autre.
+$unite = ($format === 'centiemes') ? ' (centièmes)' : '';
 
 // ─────────────────────────────────────────────────────────────────────
 // EMPLOYÉS — même périmètre que le tableau de bord
@@ -46,6 +65,7 @@ $sql_emp = "SELECT u.rowid, u.firstname, u.lastname, u.login"
     . " WHERE u.statut = 1 AND u.employee = 1"
     . " AND u.entity IN (0," . (int) $conf->entity . ")"
     . " AND (c.concerne_pointage IS NULL OR c.concerne_pointage = 1)"
+    . ($fk_user_seul > 0 ? " AND u.rowid = " . $fk_user_seul : "")
     . " ORDER BY u.lastname ASC, u.firstname ASC";
 
 $res_emp   = $db->query($sql_emp);
@@ -53,6 +73,13 @@ $employees = [];
 if ($res_emp) {
     while ($obj = $db->fetch_object($res_emp)) { $employees[] = $obj; }
     $db->free($res_emp);
+}
+
+// Un identifiant hors périmètre ne donne rien : on ne fabrique pas un document
+// pour un compte que le tableau de bord ne montre pas. C'est le constat 4.16,
+// que le récapitulatif porte encore et qu'on n'ouvre pas ici.
+if ($fk_user_seul > 0 && empty($employees)) {
+    accessforbidden('Cet employé n\'est pas dans le périmètre du pointage.');
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -65,6 +92,7 @@ $sql_ev = "SELECT e.fk_user, e.type_pointage, e.section,"
     . " AND DATE(e.pointage_dt) BETWEEN '" . $db->escape($date_start) . "' AND '" . $db->escape($date_end) . "'"
     . " AND e.corrected = 0"
     . " AND e.deleted = 0"
+    . ($fk_user_seul > 0 ? " AND e.fk_user = " . $fk_user_seul : "")
     . " ORDER BY e.fk_user, e.pointage_dt ASC";
 
 $res_ev     = $db->query($sql_ev);
@@ -77,10 +105,132 @@ if ($res_ev) {
     $db->free($res_ev);
 }
 
-// ─────────────────────────────────────────────────────────────────────
-// CALCUL
-// ─────────────────────────────────────────────────────────────────────
 $moteur = new DolipointageEvent($db);
+
+// ─────────────────────────────────────────────────────────────────────
+// EN-TÊTE COMMUNE
+// ─────────────────────────────────────────────────────────────────────
+$suffixe = ($fk_user_seul > 0)
+    ? '_' . preg_replace('/[^a-z0-9]+/i', '-', $employees[0]->login)
+    : '';
+$nom_fichier = sprintf('dolipointage_%s%s_%04d-%02d.csv',
+    ($fk_user_seul > 0 ? 'detail' : 'synthese'), $suffixe, $filter_year, $filter_month);
+
+header('Content-Type: text/csv; charset=UTF-8');
+header('Content-Disposition: attachment; filename="' . $nom_fichier . '"');
+header('Cache-Control: no-store');
+
+$out = fopen('php://output', 'w');
+
+// BOM UTF-8 : sans lui, Excel affiche « MÉCANO » au lieu de « MECANO ».
+fwrite($out, "\xEF\xBB\xBF");
+
+// Point-virgule, et pas la virgule : c'est le séparateur décimal français, et
+// le format « centièmes » l'utilise. Une virgule de colonne couperait 6,70 en
+// deux cellules.
+$sep = ';';
+
+fputcsv($out, ['DoliPointage — '
+    . ($fk_user_seul > 0
+        ? 'détail de ' . trim($employees[0]->firstname . ' ' . $employees[0]->lastname)
+        : 'synthèse')
+    . ' — ' . $mois_fr[$filter_month] . ' ' . $filter_year], $sep);
+fputcsv($out, ['Généré le ' . dol_print_date(dol_now(), 'dayhour')], $sep);
+fputcsv($out, ['Durées exprimées en ' . ($format === 'centiemes'
+    ? 'centièmes d\'heure (1,50 = 1h30)' : 'heures et minutes')], $sep);
+
+// La règle d'arrondi, écrite DANS le fichier. Elle explique par avance un écart
+// que quelqu'un finira par constater en additionnant lui-même la colonne.
+if ($format === 'centiemes') {
+    fputcsv($out, ['Les totaux sont calculés en minutes puis convertis une seule fois.'
+        . ' Additionner les valeurs converties peut donner quelques minutes d\'écart.'], $sep);
+}
+fputcsv($out, [], $sep);
+
+// ─────────────────────────────────────────────────────────────────────
+// EXPORT 1 — LE DÉTAIL D'UN EMPLOYÉ, JOUR PAR JOUR
+// ─────────────────────────────────────────────────────────────────────
+if ($fk_user_seul > 0) {
+
+    $recap = $moteur->getRecapMensuel($fk_user_seul, $filter_month, $filter_year,
+        isset($all_events[$fk_user_seul]) ? $all_events[$fk_user_seul] : []);
+
+    fputcsv($out, [
+        'Jour', 'Date', 'Prévu', 'Réalisé' . $unite, 'Théorique' . $unite,
+        'Écart' . $unite, 'Statut', 'Réalisé (min)', 'Théorique (min)', 'Écart (min)',
+    ], $sep);
+
+    // Sous-totaux hebdomadaires, comme sur le récapitulatif PDF. Les semaines
+    // découpent le mois exactement : leur somme fait le total du mois, et une
+    // semaine à cheval n'apparaît que pour ses journées de ce mois-ci.
+    $sem_cle   = null;
+    $sem_min   = 0;
+    $sem_jours = 0;
+
+    foreach ($recap['days'] as $ymd => $j) {
+        $lundi = date('Y-m-d', strtotime('monday this week', strtotime($ymd)));
+
+        if ($sem_cle !== null && $lundi !== $sem_cle) {
+            $fin = date('Y-m-d', strtotime('sunday this week', strtotime($sem_cle)));
+            fputcsv($out, ['Semaine',
+                'du ' . date('d/m/Y', strtotime($sem_cle)) . ' au ' . date('d/m/Y', strtotime($fin)),
+                ($sem_jours < 7 ? 'à cheval — ' . $sem_jours . ' jour' . ($sem_jours > 1 ? 's' : '') . ' sur ce mois' : ''),
+                dolipointage_format_duree($sem_min, $format),
+                '', '', '', $sem_min, '', '',
+            ], $sep);
+            $sem_min = 0; $sem_jours = 0;
+        }
+        $sem_cle  = $lundi;
+        $sem_min += (int) $j['minutes'];
+        $sem_jours++;
+
+        $prevu = [];
+        foreach ($j['creneaux'] as $c) { $prevu[] = $c['debut'] . '-' . $c['fin']; }
+
+        $statut = (!$j['planifie'] && $j['minutes'] == 0) ? 'repos' : $j['statut'];
+
+        fputcsv($out, [
+            $jours_fr[$j['dow']],
+            date('d/m/Y', strtotime($ymd)),
+            implode(' + ', $prevu),
+            dolipointage_format_duree((int) $j['minutes'], $format),
+            dolipointage_format_duree((int) $j['theorique'], $format),
+            (($j['ecart_jour'] < 0) ? '-' : '+') . dolipointage_format_duree(abs((int) $j['ecart_jour']), $format),
+            $statut,
+            (int) $j['minutes'], (int) $j['theorique'], (int) $j['ecart_jour'],
+        ], $sep);
+    }
+
+    // La dernière semaine, que la boucle n'a pas eu l'occasion de clore.
+    if ($sem_cle !== null) {
+        $fin = date('Y-m-d', strtotime('sunday this week', strtotime($sem_cle)));
+        fputcsv($out, ['Semaine',
+            'du ' . date('d/m/Y', strtotime($sem_cle)) . ' au ' . date('d/m/Y', strtotime($fin)),
+            ($sem_jours < 7 ? 'à cheval — ' . $sem_jours . ' jour' . ($sem_jours > 1 ? 's' : '') . ' sur ce mois' : ''),
+            dolipointage_format_duree($sem_min, $format),
+            '', '', '', $sem_min, '', '',
+        ], $sep);
+    }
+
+    $solde = $recap['total_minutes'] - $recap['total_theorique'];
+    fputcsv($out, [], $sep);
+    fputcsv($out, [
+        'TOTAL', $mois_fr[$filter_month] . ' ' . $filter_year, '',
+        dolipointage_format_duree($recap['total_minutes'], $format),
+        dolipointage_format_duree($recap['total_theorique'], $format),
+        ($solde < 0 ? '-' : '+') . dolipointage_format_duree(abs($solde), $format),
+        $recap['nb_absences'] . ' abs. / ' . $recap['nb_retards'] . ' ret.',
+        $recap['total_minutes'], $recap['total_theorique'], $solde,
+    ], $sep);
+
+    fclose($out);
+    $db->close();
+    exit;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// EXPORT 2 — LA SYNTHÈSE DU MOIS, UNE LIGNE PAR EMPLOYÉ
+// ─────────────────────────────────────────────────────────────────────
 $lignes = [];
 $totaux = ['planifies' => 0, 'theo' => 0, 'reel' => 0, 'abs' => 0, 'conges' => 0, 'ret' => 0, 'sup' => 0];
 
@@ -93,18 +243,33 @@ foreach ($employees as $emp) {
 
     $solde = $recap['total_minutes'] - $recap['total_theorique'];
 
+    // D'OÙ VIENT LE THÉORIQUE — la colonne qui manquait.
+    //
+    // Un employé sans planning est calculé contre une journée forfaitaire. Son
+    // total sortait jusqu'ici identique à celui d'un employé qui a un horaire
+    // réellement convenu, et rien dans le fichier ne les séparait. Sur un
+    // export qui part en paie, présenter un forfait comme un « prévu » est un
+    // mensonge par omission. Le récapitulatif porte cette distinction depuis le
+    // 21/08 ; l'export ne l'avait pas.
+    $source = 'planning';
+    foreach ($recap['days'] as $j) {
+        if ($j['source'] === 'repli') { $source = 'défaut'; break; }
+    }
+
     $lignes[] = [
         trim($emp->firstname . ' ' . $emp->lastname),
         $emp->login,
         $recap['nb_jours_planifies'],
-        dolipointage_format_duration($recap['total_theorique']),
-        dolipointage_format_duration($recap['total_minutes']),
-        ($solde < 0 ? '-' : '+') . dolipointage_format_duration(abs($solde)),
+        $source,
+        dolipointage_format_duree($recap['total_theorique'], $format),
+        dolipointage_format_duree($recap['total_minutes'], $format),
+        ($solde < 0 ? '-' : '+') . dolipointage_format_duree(abs($solde), $format),
         $recap['nb_absences'],
         $recap['nb_conges'],
         $recap['nb_retards'],
-        dolipointage_format_duration($recap['nb_heures_sup']),
-        // Les mêmes valeurs en minutes : un tableur ne sait pas additionner « 6h 42min ».
+        dolipointage_format_duree($recap['nb_heures_sup'], $format),
+        // Les mêmes valeurs en minutes : un tableur ne sait additionner ni
+        // « 6h 42min », ni une colonne de centièmes déjà arrondis.
         $recap['total_theorique'],
         $recap['total_minutes'],
         $solde,
@@ -119,32 +284,10 @@ foreach ($employees as $emp) {
     $totaux['sup']       += $recap['nb_heures_sup'];
 }
 
-// ─────────────────────────────────────────────────────────────────────
-// SORTIE CSV
-// ─────────────────────────────────────────────────────────────────────
-$mois_fr = ['', 'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
-            'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
-$nom_fichier = sprintf('dolipointage_synthese_%04d-%02d.csv', $filter_year, $filter_month);
-
-header('Content-Type: text/csv; charset=UTF-8');
-header('Content-Disposition: attachment; filename="' . $nom_fichier . '"');
-header('Cache-Control: no-store');
-
-$out = fopen('php://output', 'w');
-
-// BOM UTF-8 : sans lui, Excel affiche « MÉCANO » au lieu de « MECANO ».
-fwrite($out, "\xEF\xBB\xBF");
-
-// Point-virgule : séparateur attendu par Excel en configuration française.
-$sep = ';';
-
-fputcsv($out, ['DoliPointage — synthèse ' . $mois_fr[$filter_month] . ' ' . $filter_year], $sep);
-fputcsv($out, ['Généré le ' . dol_print_date(dol_now(), 'dayhour')], $sep);
-fputcsv($out, [], $sep);
-
 fputcsv($out, [
-    'Employé', 'Login', 'Jours planifiés', 'Heures théoriques', 'Heures réalisées',
-    'Solde', 'Absences', 'Jours de congé', 'Retards', 'Dépassements cumulés',
+    'Employé', 'Login', 'Jours planifiés', 'Source du théorique',
+    'Heures théoriques' . $unite, 'Heures réalisées' . $unite, 'Solde' . $unite,
+    'Absences', 'Jours de congé', 'Retards', 'Dépassements cumulés' . $unite,
     'Théorique (min)', 'Réalisé (min)', 'Solde (min)',
 ], $sep);
 
@@ -152,12 +295,12 @@ foreach ($lignes as $l) { fputcsv($out, $l, $sep); }
 
 $solde_total = $totaux['reel'] - $totaux['theo'];
 fputcsv($out, [
-    'TOTAL', '', $totaux['planifies'],
-    dolipointage_format_duration($totaux['theo']),
-    dolipointage_format_duration($totaux['reel']),
-    ($solde_total < 0 ? '-' : '+') . dolipointage_format_duration(abs($solde_total)),
+    'TOTAL', '', $totaux['planifies'], '',
+    dolipointage_format_duree($totaux['theo'], $format),
+    dolipointage_format_duree($totaux['reel'], $format),
+    ($solde_total < 0 ? '-' : '+') . dolipointage_format_duree(abs($solde_total), $format),
     $totaux['abs'], $totaux['conges'], $totaux['ret'],
-    dolipointage_format_duration($totaux['sup']),
+    dolipointage_format_duree($totaux['sup'], $format),
     $totaux['theo'], $totaux['reel'], $solde_total,
 ], $sep);
 
