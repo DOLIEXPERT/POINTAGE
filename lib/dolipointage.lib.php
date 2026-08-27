@@ -345,10 +345,22 @@ function dolipointage_scenario_periode_courante($db, $entity = null)
         $entity = $conf->entity;
     }
 
+    // La période « courante » est celle qui COUVRE AUJOURD'HUI, et non plus
+    // celle qui n'a pas de date de fin.
+    //
+    // Tant qu'une bascule ne pouvait qu'être ouverte puis close à la main, les
+    // deux définitions se confondaient : une période sans fin était la seule
+    // qui pût être en cours. Depuis qu'on peut lui donner une fin à l'avance —
+    // demande du client du 26/08 — une période bornée peut très bien être en
+    // cours aujourd'hui, et l'ancienne définition ne la voyait pas.
+    $today = dol_print_date(dol_now(), '%Y-%m-%d');
+
     $sql = "SELECT rowid, scenario, date_debut, date_fin, motif, fk_user_maj"
         . " FROM " . MAIN_DB_PREFIX . "dolipointage_scenario"
         . " WHERE entity = " . (int) $entity
-        . " AND fk_user IS NULL AND date_fin IS NULL"
+        . " AND fk_user IS NULL"
+        . " AND date_debut <= '" . $db->escape($today) . "'"
+        . " AND (date_fin IS NULL OR date_fin >= '" . $db->escape($today) . "')"
         . " ORDER BY date_debut DESC, rowid DESC LIMIT 1";
 
     $res = $db->query($sql);
@@ -365,14 +377,58 @@ function dolipointage_scenario_periode_courante($db, $entity = null)
 }
 
 /**
- * Ouvre une période de bascule générale, à compter d'aujourd'hui.
+ * Les périodes de bascule générale qui ne sont pas encore terminées :
+ * celle en cours, et celles annoncées pour plus tard.
+ *
+ * @param  DoliDB $db     Base
+ * @param  int    $entity Entité (null = entité courante)
+ * @return array          Objets, de la plus proche à la plus lointaine
+ */
+function dolipointage_scenario_periodes_a_venir($db, $entity = null)
+{
+    global $conf;
+    if ($entity === null) {
+        $entity = $conf->entity;
+    }
+
+    $today = dol_print_date(dol_now(), '%Y-%m-%d');
+
+    $sql = "SELECT rowid, scenario, date_debut, date_fin, motif, fk_user_maj"
+        . " FROM " . MAIN_DB_PREFIX . "dolipointage_scenario"
+        . " WHERE entity = " . (int) $entity
+        . " AND fk_user IS NULL"
+        . " AND (date_fin IS NULL OR date_fin >= '" . $db->escape($today) . "')"
+        . " ORDER BY date_debut ASC, rowid ASC";
+
+    $out = [];
+    $res = $db->query($sql);
+    if ($res) {
+        while ($obj = $db->fetch_object($res)) { $out[] = $obj; }
+        $db->free($res);
+    }
+
+    return $out;
+}
+
+/**
+ * Ouvre une période de bascule générale, entre deux dates.
  *
  * Une seule ligne, à fk_user NULL : un salarié embauché pendant la période est
  * ainsi couvert automatiquement.
  *
- * L'invariant « au plus une période ouverte » est vérifié ici, MariaDB
- * n'appliquant pas l'unicité sur les valeurs NULL : aucun index ne peut le
- * garantir à notre place.
+ * DEUX RÈGLES, ET ELLES NE SE VALENT PAS
+ *
+ * Pas de rétroactivité. Une période déclarée sur des jours écoulés recalculerait
+ * leur horaire théorique — et une justification déjà figée sur l'un d'eux
+ * expliquerait alors un écart qui ne correspond plus au chiffre affiché. Le
+ * figement ferait son travail, et le document deviendrait incompréhensible.
+ * Décision du 26/08.
+ *
+ * Pas de chevauchement. Deux périodes couvrant le même jour donneraient deux
+ * plannings applicables, et c'est la première rencontrée qui gagnerait — un
+ * hasard d'ordre de tri décidant d'heures qui partent en paie. MariaDB
+ * n'applique pas l'unicité sur les valeurs NULL : aucun index ne peut le
+ * garantir à notre place, le contrôle est donc ici.
  *
  * fk_user_maj retient l'AUTEUR DE L'OUVERTURE et n'est pas réécrit à la
  * fermeture : c'est la décision de basculer qui a de la valeur dans la trace.
@@ -381,11 +437,12 @@ function dolipointage_scenario_periode_courante($db, $entity = null)
  * @param  string $scenario    'DEGRADE' (ou 'NORMAL', pour une période explicite)
  * @param  string $motif       Motif obligatoire, 255 caractères max
  * @param  int    $fk_user_maj Auteur
+ * @param  string $date_debut  'Y-m-d' ; vide = aujourd'hui
+ * @param  string $date_fin    'Y-m-d' ; vide = sans fin annoncée
  * @param  int    $entity      Entité (null = entité courante)
- * @return bool                false si le scénario est invalide, le motif vide,
- *                             ou si une période est déjà ouverte
+ * @return true|string         true, ou le motif du refus, destiné à l'écran
  */
-function dolipointage_scenario_ouvrir($db, $scenario, $motif, $fk_user_maj, $entity = null)
+function dolipointage_scenario_ouvrir($db, $scenario, $motif, $fk_user_maj, $date_debut = '', $date_fin = '', $entity = null)
 {
     global $conf;
     if ($entity === null) {
@@ -393,21 +450,94 @@ function dolipointage_scenario_ouvrir($db, $scenario, $motif, $fk_user_maj, $ent
     }
 
     $motif = trim((string) $motif);
-    if (!in_array($scenario, ['NORMAL', 'DEGRADE'], true) || $motif === '') {
-        return false;
+    if (!in_array($scenario, ['NORMAL', 'DEGRADE'], true)) {
+        return 'Scénario invalide.';
     }
-    if (dolipointage_scenario_periode_courante($db, $entity) !== null) {
-        return false;
+    if ($motif === '') {
+        return 'Le motif est obligatoire : c\'est lui qui rend l\'historique lisible dans six mois.';
+    }
+
+    $today      = dol_print_date(dol_now(), '%Y-%m-%d');
+    $date_debut = trim((string) $date_debut);
+    $date_fin   = trim((string) $date_fin);
+
+    if ($date_debut === '') { $date_debut = $today; }
+
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date_debut)) {
+        return 'Date de début invalide.';
+    }
+    if ($date_fin !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date_fin)) {
+        return 'Date de fin invalide.';
+    }
+    if ($date_debut < $today) {
+        return 'Une bascule ne se déclare pas sur des jours écoulés : elle réécrirait'
+            . ' des heures déjà constatées, et parfois déjà justifiées.';
+    }
+    if ($date_fin !== '' && $date_fin < $date_debut) {
+        return 'La date de fin précède la date de début.';
+    }
+
+    // Chevauchement : deux intervalles se recouvrent dès que chacun commence
+    // avant la fin de l'autre. Une période sans fin est traitée comme allant
+    // jusqu'à une date que personne n'atteindra.
+    $fin_test = ($date_fin !== '') ? $date_fin : '9999-12-31';
+
+    $sql_chev = "SELECT rowid, date_debut, date_fin FROM " . MAIN_DB_PREFIX . "dolipointage_scenario"
+        . " WHERE entity = " . (int) $entity
+        . " AND fk_user IS NULL"
+        . " AND date_debut <= '" . $db->escape($fin_test) . "'"
+        . " AND COALESCE(date_fin, '9999-12-31') >= '" . $db->escape($date_debut) . "'"
+        . " LIMIT 1";
+
+    $res_chev = $db->query($sql_chev);
+    if ($res_chev && $db->num_rows($res_chev) > 0) {
+        $o = $db->fetch_object($res_chev);
+        $db->free($res_chev);
+        return 'Une période couvre déjà ces jours — du '
+            . dol_print_date($db->jdate($o->date_debut), 'day')
+            . ($o->date_fin ? ' au ' . dol_print_date($db->jdate($o->date_fin), 'day') : ', sans fin annoncée')
+            . '. Close-la ou choisis d\'autres dates.';
+    }
+    if ($res_chev) { $db->free($res_chev); }
+
+    $ok = $db->query("INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_scenario"
+        . " (entity, fk_user, scenario, date_debut, date_fin, motif, fk_user_maj, date_creation)"
+        . " VALUES (" . (int) $entity . ", NULL, '" . $db->escape($scenario) . "',"
+        . " '" . $db->escape($date_debut) . "',"
+        . " " . ($date_fin !== '' ? "'" . $db->escape($date_fin) . "'" : "NULL") . ","
+        . " '" . $db->escape(dol_trunc($motif, 255, 'right', 'UTF-8', 1)) . "',"
+        . " " . (int) $fk_user_maj . ", '" . $db->idate(dol_now()) . "')");
+
+    return $ok ? true : 'Enregistrement refusé par la base.';
+}
+
+/**
+ * Annule une période ANNONCÉE, qui n'a pas encore commencé.
+ *
+ * Restreint aux périodes dont le premier jour est postérieur à aujourd'hui.
+ * Une période qui n'a jamais pris effet n'est la trace de rien : la supprimer
+ * n'efface aucun fait. Une période commencée, elle, a modifié des horaires
+ * théoriques et se clôt — elle ne s'efface pas.
+ *
+ * @param  DoliDB $db     Base
+ * @param  int    $rowid  Période visée
+ * @param  int    $entity Entité (null = entité courante)
+ * @return bool           false si la période a commencé, ou n'existe pas
+ */
+function dolipointage_scenario_annuler($db, $rowid, $entity = null)
+{
+    global $conf;
+    if ($entity === null) {
+        $entity = $conf->entity;
     }
 
     $today = dol_print_date(dol_now(), '%Y-%m-%d');
 
-    return (bool) $db->query("INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_scenario"
-        . " (entity, fk_user, scenario, date_debut, date_fin, motif, fk_user_maj, date_creation)"
-        . " VALUES (" . (int) $entity . ", NULL, '" . $db->escape($scenario) . "',"
-        . " '" . $db->escape($today) . "', NULL,"
-        . " '" . $db->escape(dol_trunc($motif, 255, 'right', 'UTF-8', 1)) . "',"
-        . " " . (int) $fk_user_maj . ", '" . $db->idate(dol_now()) . "')");
+    return (bool) $db->query("DELETE FROM " . MAIN_DB_PREFIX . "dolipointage_scenario"
+        . " WHERE rowid = " . (int) $rowid
+        . " AND entity = " . (int) $entity
+        . " AND fk_user IS NULL"
+        . " AND date_debut > '" . $db->escape($today) . "'");
 }
 
 /**
@@ -417,9 +547,14 @@ function dolipointage_scenario_ouvrir($db, $scenario, $motif, $fk_user_maj, $ent
  * conditions anormales, l'atelier ayant travaillé sous ce régime au moins une
  * partie de la journée.
  *
+ * Vaut aussi pour une période à qui l'on avait donné une fin plus lointaine :
+ * elle est alors RACCOURCIE à aujourd'hui. Le retour au normal se constate, il
+ * ne se planifie pas — si la canicule s'arrête plus tôt que prévu, c'est le
+ * jour où on le constate qui fait foi.
+ *
  * @param  DoliDB $db     Base
  * @param  int    $entity Entité (null = entité courante)
- * @return bool           false si aucune période n'est ouverte
+ * @return bool           false si aucune période ne couvre aujourd'hui
  */
 function dolipointage_scenario_clore($db, $entity = null)
 {

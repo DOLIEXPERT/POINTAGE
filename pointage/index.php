@@ -42,20 +42,32 @@ $action       = GETPOST('action', 'aZ09');
 // et non un acte de configuration. La distinction permet de confier la bascule
 // à un chef d'équipe sans lui donner le pouvoir de réécrire les plannings.
 // ─────────────────────────────────────────────────────────────────────
-if (($action === 'basculer_degrade' || $action === 'retour_normal')
+if (($action === 'basculer_degrade' || $action === 'retour_normal' || $action === 'annuler_periode')
     && $user->hasRight('dolipointage', 'corriger')) {
 
     if ($action === 'basculer_degrade') {
-        $motif = trim((string) GETPOST('motif', 'alphanohtml'));
-        if ($motif === '') {
-            setEventMessages('Le motif est obligatoire : c\'est lui qui rend l\'historique'
-                . ' lisible dans six mois.', null, 'errors');
-        } elseif (dolipointage_scenario_ouvrir($db, 'DEGRADE', $motif, $user->id)) {
-            setEventMessages('Atelier basculé en conditions anormales.', null, 'mesgs');
+        // Les contrôles vivent dans la bibliothèque, pas ici : motif vide,
+        // rétroactivité, chevauchement, dates incohérentes. Elle rend le motif
+        // du refus, l'écran se contente de le montrer. Deux écrans pourraient
+        // un jour ouvrir une bascule ; un seul jeu de règles.
+        $res_bascule = dolipointage_scenario_ouvrir(
+            $db,
+            'DEGRADE',
+            GETPOST('motif', 'alphanohtml'),
+            $user->id,
+            GETPOST('date_debut', 'alpha'),
+            GETPOST('date_fin', 'alpha')
+        );
+        if ($res_bascule === true) {
+            setEventMessages('Période de conditions anormales enregistrée.', null, 'mesgs');
         } else {
-            dol_syslog('dolipointage/pointage/index.php : echec ouverture periode degradee — '
-                . $db->lasterror(), LOG_ERR);
-            setEventMessages('Bascule impossible : une période est peut-être déjà ouverte.',
+            setEventMessages($res_bascule, null, 'errors');
+        }
+    } elseif ($action === 'annuler_periode') {
+        if (dolipointage_scenario_annuler($db, GETPOST('rowid', 'int'))) {
+            setEventMessages('Période annulée.', null, 'mesgs');
+        } else {
+            setEventMessages('Cette période a déjà commencé : elle se clôt, elle ne s\'annule plus.',
                 null, 'errors');
         }
     } else {
@@ -328,6 +340,8 @@ print <<<CSS
 .dp-scenario-depuis{font-size:14px;color:#666;font-weight:400}
 .dp-scenario-form{display:flex;align-items:center;gap:8px;margin:0}
 .dp-scenario-motif{font-size:13px;padding:6px 10px;border:1px solid #d1d5db;border-radius:6px;height:34px;min-width:210px}
+.dp-scenario-lbl{font-size:12px;color:#6b7280;margin:0 2px 0 6px}
+.dp-scenario-date{font-size:13px;padding:5px 8px;border:1px solid #d1d5db;border-radius:6px;height:34px}
 .dp-scenario-note{font-size:13px;color:#888;margin-top:10px;line-height:1.5}
 .dp-scenario-avert{border-top:1px dashed #e5e7eb;padding-top:9px}
 .dp-btn-primary:disabled{opacity:.45;cursor:not-allowed}
@@ -385,6 +399,11 @@ if ($periode_scenario) {
     $ts_debut = strtotime($periode_scenario->date_debut.' 00:00:00');
     print '<span class="dp-scenario-pastille"></span><b>Conditions anormales</b>';
     print ' <span class="dp-scenario-depuis">depuis le '.dol_print_date($ts_debut, 'day');
+    // Une période peut désormais porter une fin annoncée : la taire laisserait
+    // croire qu'elle dure indéfiniment, alors qu'elle s'arrêtera toute seule.
+    if (!empty($periode_scenario->date_fin)) {
+        print ' et jusqu\'au '.dol_print_date(strtotime($periode_scenario->date_fin.' 00:00:00'), 'day');
+    }
     if (!empty($periode_scenario->motif)) {
         print ' — '.dol_escape_htmltag($periode_scenario->motif);
     }
@@ -411,7 +430,21 @@ if ($peut_basculer) {
         print '<input type="hidden" name="action" value="basculer_degrade">';
         print '<input type="text" name="motif" maxlength="255" required placeholder="Motif — ex. canicule"'
             . ' class="dp-scenario-motif">';
-        print '<button type="submit" class="dp-btn-primary">Basculer en conditions anormales</button>';
+        // Le début est pré-rempli à aujourd'hui et ne descend pas plus bas : une
+        // bascule rétroactive réécrirait des heures déjà constatées, parfois
+        // déjà justifiées. Le serveur le refuse aussi — le champ ne fait
+        // qu'éviter d'avoir à essayer pour l'apprendre.
+        print '<label class="dp-scenario-lbl">du</label>';
+        print '<input type="date" name="date_debut" class="dp-scenario-date"'
+            . ' value="'.dol_escape_htmltag(date('Y-m-d')).'"'
+            . ' min="'.dol_escape_htmltag(date('Y-m-d')).'" required>';
+        // La fin est facultative : sans elle, la période dure jusqu'à ce qu'on
+        // constate le retour au normal, comme avant.
+        print '<label class="dp-scenario-lbl">au</label>';
+        print '<input type="date" name="date_fin" class="dp-scenario-date"'
+            . ' min="'.dol_escape_htmltag(date('Y-m-d')).'"'
+            . ' title="Facultatif. Sans date de fin, la période dure jusqu\'à ce que vous reveniez au planning normal.">';
+        print '<button type="submit" class="dp-btn-primary">Enregistrer la période</button>';
     } else {
         print '<button type="button" class="dp-btn-primary" disabled'
             . ' title="Aucun employé n\'a de planning « conditions anormales » distinct de son planning'
@@ -425,6 +458,42 @@ print '</div>';
 if ($peut_basculer && !$periode_scenario && $nb_bascule_utile === 0) {
     print '<div class="dp-scenario-note">Aucun employé n\'a de planning « conditions anormales »'
         . ' distinct de son planning normal : basculer n\'aurait aujourd\'hui aucun effet.</div>';
+}
+
+// ── Les périodes annoncées, qui n'ont pas encore commencé ─────────────
+//
+// Les taire serait le pire des deux mondes : le responsable croirait l'atelier
+// en planning normal pour les semaines à venir, et découvrirait la bascule le
+// matin où elle prend effet.
+$aujourd_hui = date('Y-m-d');
+foreach (dolipointage_scenario_periodes_a_venir($db) as $p) {
+    if ($p->date_debut <= $aujourd_hui) { continue; }   // celle en cours est déjà affichée plus haut
+
+    print '<div class="dp-scenario-note">';
+    print '<b>Période annoncée</b> — conditions anormales du '
+        . dol_print_date(strtotime($p->date_debut.' 00:00:00'), 'day');
+    if (!empty($p->date_fin)) {
+        print ' au ' . dol_print_date(strtotime($p->date_fin.' 00:00:00'), 'day');
+    } else {
+        print ', sans fin annoncée';
+    }
+    if (!empty($p->motif)) { print ' — ' . dol_escape_htmltag($p->motif); }
+
+    if ($peut_basculer) {
+        // Annulable tant qu'elle n'a pas commencé : une période qui n'a jamais
+        // pris effet n'est la trace de rien. Une fois commencée, elle a modifié
+        // des horaires théoriques et se clôt — elle ne s'efface plus.
+        print ' <form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" style="display:inline">';
+        print '<input type="hidden" name="token" value="'.newToken().'">';
+        print '<input type="hidden" name="action" value="annuler_periode">';
+        print '<input type="hidden" name="rowid" value="'.(int) $p->rowid.'">';
+        print '<input type="hidden" name="filter_month" value="'.(int)$filter_month.'">';
+        print '<input type="hidden" name="filter_year" value="'.(int)$filter_year.'">';
+        print '<button type="submit" class="dp-btn-sm" style="margin-left:8px"'
+            . ' onclick="return confirm(\'Annuler cette période annoncée ?\');">Annuler</button>';
+        print '</form>';
+    }
+    print '</div>';
 }
 
 print '</div>';
