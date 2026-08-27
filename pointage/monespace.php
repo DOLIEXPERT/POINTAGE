@@ -488,6 +488,17 @@ foreach ($recap['days'] as $ymd => $j) {
             'quand'   => $libelles[$type]['quand'],
             'ecart'   => dolipointage_format_duration($minutes),
             'fige'    => ($ja !== null),
+            // Trois états, et un seul est bloquant.
+            //
+            //   bloquante   — écart non expliqué sur un mois ouvert : le bouton
+            //                 Fermer disparaît. Le salarié PEUT répondre, on lui
+            //                 demande de le faire. Demande du client du 26/08.
+            //   consultation— écart déjà expliqué : il relit, il complète, il
+            //                 s'en va.
+            //   lecture seule— mois clos : il ne peut PAS écrire. Une fenêtre
+            //                 sans issue serait alors un piège et non une
+            //                 contrainte — il a le droit de consulter juillet.
+            'bloquant' => ($mois_ouvert && $ja === null) ? 1 : 0,
             'type'    => $type,
             'jour'    => $ymd,
             'fil'     => $lignes_fil,
@@ -529,10 +540,19 @@ print '<input type="hidden" name="jour"  id="me-jour" value="">';
 print '<input type="hidden" name="type"  id="me-type" value="">';
 print '<div id="me-saisie">';
 print '<label style="font-size:12px;font-weight:600" for="me-texte">Votre explication</label>';
+// Cette phrase n'est pas décorative. La fenêtre bloquante s'ouvre aussi quand
+// l'écart vient d'un DÉFAUT — une sortie non enregistrée, un badge qui n'a pas
+// pris. Sans elle, le salarié bloqué par notre erreur n'a d'autre issue que
+// d'inventer un motif, qui entrera dans une pièce qui accompagne la paie.
+// Avec elle, « la sortie n'a pas été enregistrée » devient une réponse
+// légitime, qui le débloque et que son responsable peut traiter.
+print '<div id="me-aide" style="font-size:11px;color:#6b7280;margin-bottom:5px">'
+    . 'Une erreur ? Un pointage manquant ? Écrivez-le ici : votre responsable le'
+    . ' verra et pourra corriger.</div>';
 print '<textarea name="texte" id="me-texte" maxlength="500" placeholder="Ex. : intervention urgente sur un véhicule client"></textarea>';
 print '</div>';
 print '<div style="margin-top:14px;text-align:right">';
-print '<button type="button" class="button button-cancel" onclick="meClose()">Fermer</button> ';
+print '<button type="button" class="button button-cancel" id="me-fermer" onclick="meClose()">Fermer</button> ';
 print '<button type="submit" class="button button-save" id="me-envoi">Enregistrer</button>';
 print '</div>';
 print '</form>';
@@ -558,11 +578,31 @@ function meFil(cle) {
     // Mois clos : on montre le fil, on ne propose pas d'écrire.
     document.getElementById('me-saisie').style.display = d.ouvert ? '' : 'none';
     document.getElementById('me-envoi').style.display  = d.ouvert ? '' : 'none';
+    // Le bouton Fermer ne disparaît QUE sur un écart non expliqué d'un mois
+    // ouvert. Sur un mois clos, ou sur une explication déjà écrite, la fenêtre
+    // est une consultation : la fermer doit rester possible.
+    meBloque = !!d.bloquant;
+    document.getElementById('me-fermer').style.display = meBloque ? 'none' : '';
     document.getElementById('me-modal').style.display  = 'flex';
     if (d.ouvert) { setTimeout(function(){ document.getElementById('me-texte').focus(); }, 80); }
 }
 
-function meClose() { document.getElementById('me-modal').style.display = 'none'; }
+// Vrai tant que la fenêtre affichée réclame une explication. Sert de garde à
+// meClose : le bouton est masqué, mais un appel resterait possible depuis la
+// console. Masquer sans refuser, ce serait tenir la porte fermée à la main.
+var meBloque = false;
+
+function meClose() {
+    if (meBloque) { return; }
+    document.getElementById('me-modal').style.display = 'none';
+}
+
+// Échap ne ferme pas non plus. Le navigateur ne le fait pas de lui-même sur
+// cette fenêtre — elle n'est pas un <dialog> — mais l'écrire évite qu'un
+// changement de balisage rouvre la sortie sans qu'on s'en aperçoive.
+document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && meBloque) { e.preventDefault(); e.stopPropagation(); }
+});
 
 document.getElementById('me-form').addEventListener('submit', function (e) {
     if (!document.getElementById('me-texte').value.trim()) {
