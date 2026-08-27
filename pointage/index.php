@@ -347,6 +347,7 @@ print <<<CSS
 .dp-scenario-motif{font-size:13px;padding:6px 10px;border:1px solid #d1d5db;border-radius:6px;height:34px;min-width:210px}
 .dp-scenario-lbl{font-size:12px;color:#6b7280;margin:0 2px 0 6px}
 .dp-scenario-date{font-size:13px;padding:5px 8px;border:1px solid #d1d5db;border-radius:6px;height:34px}
+.dp-scenario-dernier{font-size:11px;font-weight:700;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:9px;padding:2px 9px;margin-left:8px}
 .dp-scenario-note{font-size:13px;color:#888;margin-top:10px;line-height:1.5}
 .dp-scenario-avert{border-top:1px dashed #e5e7eb;padding-top:9px}
 .dp-btn-primary:disabled{opacity:.45;cursor:not-allowed}
@@ -396,6 +397,18 @@ foreach ($employees as $emp) {
 }
 $peut_basculer = $user->hasRight('dolipointage', 'corriger');
 
+// Une période close aujourd'hui COUVRE ENCORE aujourd'hui : le jour du retour
+// reste compté en conditions anormales, l'atelier ayant travaillé sous ce
+// régime une partie de la journée. C'est la règle, et elle est juste.
+//
+// Mais l'écran doit le dire. Sans ce drapeau, cliquer « Revenir au planning
+// normal » laissait le bandeau afficher « Conditions anormales » et reproposer
+// le même bouton : le responsable croyait que son clic n'avait rien fait, et
+// recommençait.
+$scenario_dernier_jour = ($periode_scenario
+    && !empty($periode_scenario->date_fin)
+    && $periode_scenario->date_fin === date('Y-m-d'));
+
 print '<div class="dp-scenario '.($periode_scenario ? 'dp-scenario-degrade' : 'dp-scenario-normal').'">';
 print '<div class="dp-scenario-row">';
 
@@ -413,6 +426,9 @@ if ($periode_scenario) {
         print ' — '.dol_escape_htmltag($periode_scenario->motif);
     }
     print '</span>';
+    if ($scenario_dernier_jour) {
+        print ' <span class="dp-scenario-dernier">dernier jour — retour au planning normal demain</span>';
+    }
 } else {
     print '<span class="dp-scenario-pastille"></span><b>Planning normal</b>';
 }
@@ -424,7 +440,15 @@ if ($peut_basculer) {
     print '<input type="hidden" name="filter_month" value="'.(int)$filter_month.'">';
     print '<input type="hidden" name="filter_year" value="'.(int)$filter_year.'">';
 
-    if ($periode_scenario) {
+    if ($scenario_dernier_jour) {
+        // Le retour est déjà enregistré : reproposer le bouton ferait croire
+        // qu'il n'a pas pris. Désactivé plutôt qu'absent — un bouton qui
+        // disparaît laisse penser qu'on a perdu la main.
+        print '<button type="button" class="dp-btn-primary" disabled'
+            . ' title="Le retour au planning normal est enregistré. La journée d\'aujourd\'hui reste'
+            . ' comptée en conditions anormales : l\'atelier y a travaillé sous ce régime.">'
+            . 'Retour au normal enregistré</button>';
+    } elseif ($periode_scenario) {
         // Toujours actif : sans quoi on resterait prisonnier d'une période ouverte
         // le jour où les plannings dégradés sont modifiés ou supprimés.
         print '<input type="hidden" name="action" value="retour_normal">';
