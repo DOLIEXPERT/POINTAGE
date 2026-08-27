@@ -533,11 +533,20 @@ function dolipointage_scenario_annuler($db, $rowid, $entity = null)
 
     $today = dol_print_date(dol_now(), '%Y-%m-%d');
 
-    return (bool) $db->query("DELETE FROM " . MAIN_DB_PREFIX . "dolipointage_scenario"
+    $res = $db->query("DELETE FROM " . MAIN_DB_PREFIX . "dolipointage_scenario"
         . " WHERE rowid = " . (int) $rowid
         . " AND entity = " . (int) $entity
         . " AND fk_user IS NULL"
         . " AND date_debut > '" . $db->escape($today) . "'");
+
+    // Le succès se mesure aux lignes touchées, pas au succès de la requête.
+    //
+    // La condition de date vit dans le WHERE : elle protège bien la donnée, une
+    // période commencée n'est jamais supprimée. Mais un DELETE qui ne trouve
+    // rien reste une requête RÉUSSIE. Rendre le résultat de query() faisait donc
+    // annoncer « Période annulée » sur une période commencée — ou inexistante —
+    // alors que rien n'avait bougé. La garde tenait, l'écran mentait.
+    return $res && $db->affected_rows($res) > 0;
 }
 
 /**
