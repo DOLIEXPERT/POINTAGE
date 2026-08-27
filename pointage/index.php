@@ -67,7 +67,12 @@ if (($action === 'basculer_degrade' || $action === 'retour_normal' || $action ==
         if (dolipointage_scenario_annuler($db, GETPOST('rowid', 'int'))) {
             setEventMessages('Période annulée.', null, 'mesgs');
         } else {
-            setEventMessages('Cette période a déjà commencé : elle se clôt, elle ne s\'annule plus.',
+            // Deux causes de refus, et l'écran ne les distingue pas : la
+            // période a commencé, ou elle n'existe plus. Les nommer toutes
+            // deux coûte moins qu'une requête de plus, et évite d'affirmer
+            // qu'une période a commencé quand elle n'a jamais existé.
+            setEventMessages('Cette période ne peut plus être annulée : elle a commencé — elle se'
+                . ' clôt alors, elle ne s\'annule plus — ou elle n\'existe plus.',
                 null, 'errors');
         }
     } else {
