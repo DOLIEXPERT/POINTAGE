@@ -451,6 +451,17 @@ $libelles = [
     ],
 ];
 
+// Position de chaque écart dans la file de ceux qui restent à expliquer.
+//
+// Le client a signalé un « bug : la fenêtre reste en permanence même si une
+// raison est saisie ». Le mécanisme était juste — la fenêtre enchaîne sur
+// l'écart suivant — mais la seconde ressemble tellement à la première qu'on
+// croit que rien ne s'est passé. Ce compteur est toute la correction.
+$rang_a_justifier = [];
+$i_rang = 0;
+foreach ($a_justifier as $cle_aj => $x) { $rang_a_justifier[$cle_aj] = ++$i_rang; }
+$nb_a_justifier = $i_rang;
+
 $jeu = [];
 foreach ($recap['days'] as $ymd => $j) {
     foreach (['RETARD', 'HSUP'] as $type) {
@@ -499,6 +510,10 @@ foreach ($recap['days'] as $ymd => $j) {
             //                 sans issue serait alors un piège et non une
             //                 contrainte — il a le droit de consulter juillet.
             'bloquant' => ($mois_ouvert && $ja === null) ? 1 : 0,
+            // Rang et total ne valent que pour un écart encore à expliquer :
+            // sur une consultation, « 1 sur 2 » ne voudrait rien dire.
+            'rang'  => isset($rang_a_justifier[$cle]) ? $rang_a_justifier[$cle] : 0,
+            'total' => $nb_a_justifier,
             'type'    => $type,
             'jour'    => $ymd,
             'fil'     => $lignes_fil,
@@ -526,6 +541,9 @@ a.me-flag{text-decoration:none}
 CSS2;
 
 print '<div id="me-modal"><div class="bx">';
+print '<div id="me-rang" style="font-size:11px;font-weight:700;color:#92400e;'
+    . 'background:#fffbeb;border:1px solid #fde68a;border-radius:9px;'
+    . 'padding:2px 9px;display:none;margin-bottom:6px"></div>';
 print '<h3 id="me-titre"></h3>';
 print '<div class="me-ec" id="me-ecart"></div>';
 print '<div id="me-fil"></div>';
@@ -567,6 +585,16 @@ var meData = {$jeu_json};
 function meFil(cle) {
     var d = meData[cle];
     if (!d) { return; }
+    // « Écart 1 sur 2 » : le salarié voit qu'il en reste, et surtout il voit
+    // le chiffre changer quand il enregistre. Sans lui, deux fenêtres
+    // identiques donnent l'impression que la première n'a rien fait.
+    var rangEl = document.getElementById('me-rang');
+    if (d.bloquant && d.total > 1) {
+        rangEl.textContent = 'Écart ' + d.rang + ' sur ' + d.total;
+        rangEl.style.display = 'inline-block';
+    } else {
+        rangEl.style.display = 'none';
+    }
     document.getElementById('me-titre').textContent = d.titre;
     document.getElementById('me-ecart').innerHTML =
         d.quoi + ' ' + d.quand + ' : <b>' + d.ecart + '</b>'
