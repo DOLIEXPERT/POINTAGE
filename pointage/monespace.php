@@ -451,16 +451,22 @@ $libelles = [
     ],
 ];
 
-// Position de chaque écart dans la file de ceux qui restent à expliquer.
+// Combien d'écarts restent à expliquer, à cet instant.
 //
 // Le client a signalé un « bug : la fenêtre reste en permanence même si une
 // raison est saisie ». Le mécanisme était juste — la fenêtre enchaîne sur
 // l'écart suivant — mais la seconde ressemble tellement à la première qu'on
-// croit que rien ne s'est passé. Ce compteur est toute la correction.
-$rang_a_justifier = [];
-$i_rang = 0;
-foreach ($a_justifier as $cle_aj => $x) { $rang_a_justifier[$cle_aj] = ++$i_rang; }
-$nb_a_justifier = $i_rang;
+// croit que la première n'a rien fait.
+//
+// UN RESTE, ET NON UN « 1 SUR 2 ». La demande écrivait « écart 1 sur 2 » puis
+// « écart 2 sur 2 ». Ce libellé suppose de mémoriser le total du début à
+// travers l'enregistrement et son rechargement — donc d'inventer un état de
+// session, qui mentirait à la première actualisation de la page.
+//
+// Le décompte de ce qui reste dit la même chose et reste vrai à chaque
+// instant : « 2 écarts à expliquer », puis « 1 écart à expliquer ». C'est le
+// changement du chiffre qui manquait, pas sa forme.
+$nb_a_justifier = count($a_justifier);
 
 $jeu = [];
 foreach ($recap['days'] as $ymd => $j) {
@@ -510,10 +516,9 @@ foreach ($recap['days'] as $ymd => $j) {
             //                 sans issue serait alors un piège et non une
             //                 contrainte — il a le droit de consulter juillet.
             'bloquant' => ($mois_ouvert && $ja === null) ? 1 : 0,
-            // Rang et total ne valent que pour un écart encore à expliquer :
-            // sur une consultation, « 1 sur 2 » ne voudrait rien dire.
-            'rang'  => isset($rang_a_justifier[$cle]) ? $rang_a_justifier[$cle] : 0,
-            'total' => $nb_a_justifier,
+            // Le reste ne vaut que pour un écart encore à expliquer : sur une
+            // consultation, annoncer un décompte n'aurait aucun sens.
+            'reste' => $nb_a_justifier,
             'type'    => $type,
             'jour'    => $ymd,
             'fil'     => $lignes_fil,
@@ -585,12 +590,15 @@ var meData = {$jeu_json};
 function meFil(cle) {
     var d = meData[cle];
     if (!d) { return; }
-    // « Écart 1 sur 2 » : le salarié voit qu'il en reste, et surtout il voit
-    // le chiffre changer quand il enregistre. Sans lui, deux fenêtres
-    // identiques donnent l'impression que la première n'a rien fait.
+    // Le salarié voit le chiffre DESCENDRE quand il enregistre : 2, puis 1.
+    // C'est ce mouvement qui prouve que son enregistrement a porté, et c'est
+    // lui qui manquait — deux fenêtres identiques donnaient l'impression que
+    // la première n'avait rien fait.
     var rangEl = document.getElementById('me-rang');
-    if (d.bloquant && d.total > 1) {
-        rangEl.textContent = 'Écart ' + d.rang + ' sur ' + d.total;
+    if (d.bloquant && d.reste > 0) {
+        rangEl.textContent = (d.reste > 1)
+            ? d.reste + ' écarts à expliquer'
+            : 'Dernier écart à expliquer';
         rangEl.style.display = 'inline-block';
     } else {
         rangEl.style.display = 'none';
