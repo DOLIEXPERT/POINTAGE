@@ -58,7 +58,15 @@ $key_secret   = getDolGlobalString('DOLIPOINTAGE_API_KEY', '');
 if (strpos($key_secret, 'dolcrypt:') === 0 && function_exists('dolDecrypt')) {
     $key_secret = dolDecrypt($key_secret);
 }
-if (empty($key_secret) || $key_provided !== $key_secret) {
+// hash_equals et non !== : la comparaison de chaînes de PHP s'arrête au premier
+// caractère qui diffère, et le temps de réponse varie donc avec le nombre de
+// caractères justes en tête. Qui mesure ce temps reconstruit la clé caractère
+// par caractère, au lieu d'avoir à l'essayer en entier.
+//
+// L'écart est infime et largement masqué par le réseau : ce n'est pas l'attaque
+// la plus probable ici. Mais la parade tient dans un nom de fonction, et ce
+// qu'elle protège est le droit d'enregistrer des pointages. C'était SEC-05.
+if (empty($key_secret) || !hash_equals($key_secret, (string) $key_provided)) {
     reply(403, ['ok' => false, 'status' => 'FORBIDDEN', 'message' => 'Clé API invalide']);
 }
 

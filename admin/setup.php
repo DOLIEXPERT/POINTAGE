@@ -350,8 +350,26 @@ print '<tr class="liste_titre"><td colspan="2"><b>Pointeuse NFC</b></td></tr>';
 print '<tr class="oddeven">';
 print '<td class="titlefield">Clé API de la pointeuse</td>';
 print '<td>';
-if ($apikey !== '') {
+// La clé donne le droit d'envoyer des pointages au module. Elle restait lisible
+// à l'écran, dans un champ de 340 pixels : projetée en réunion, elle est lue par
+// toute la salle ; présente dans le source de la page, elle se recopie sans
+// laisser de trace.
+//
+// Elle n'est plus envoyée au navigateur que si on la demande explicitement — et
+// il FAUT pouvoir la demander : quelqu'un doit la lire une fois pour configurer
+// le firmware de la pointeuse. C'est la lecture par inadvertance qu'on
+// supprime, pas la lecture.
+$apikey_visible = ((int) GETPOST('voir_apikey', 'int') === 1);
+
+if ($apikey !== '' && $apikey_visible) {
     print '<input type="text" class="flat" readonly value="' . dol_escape_htmltag($apikey) . '" style="width:340px" onclick="this.select();">';
+    print ' <a href="' . dol_escape_htmltag($_SERVER['PHP_SELF']) . '" class="button smallpaddingimp">Masquer</a>';
+    print '<div style="font-size:11px;color:#b45309;margin-top:4px">Cette clé est affichée en clair.'
+        . ' Ne projetez pas cet écran et ne le laissez pas ouvert.</div>';
+} elseif ($apikey !== '') {
+    print '<input type="text" class="flat" readonly style="width:340px"'
+        . ' value="' . dol_escape_htmltag(str_repeat('•', 24) . substr($apikey, -4)) . '">';
+    print ' <a href="' . dol_escape_htmltag($_SERVER['PHP_SELF']) . '?voir_apikey=1" class="button smallpaddingimp">Afficher</a>';
 } else {
     print '<span class="error">Clé illisible sur cette instance — cliquez sur « Régénérer » ci-dessous.</span>';
 }
