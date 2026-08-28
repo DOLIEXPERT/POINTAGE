@@ -79,9 +79,12 @@ if ($uid === '') {
 }
 
 // ── 4. Résolution UID → employé ──────────────────────────────────────
-$sql = "SELECT b.fk_user, b.revoked, u.firstname, u.lastname, u.statut"
+$sql = "SELECT b.fk_user, b.revoked, u.firstname, u.lastname, u.statut,"
+    . " u.employee, c.concerne_pointage"
     . " FROM " . MAIN_DB_PREFIX . "dolipointage_badges b"
     . " LEFT JOIN " . MAIN_DB_PREFIX . "user u ON u.rowid = b.fk_user"
+    . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
+    . "   ON c.fk_user = b.fk_user AND c.entity = " . (int) $conf->entity
     . " WHERE b.uid_hex = '" . $db->escape($uid) . "'"
     . " AND b.entity = " . (int) $conf->entity . " LIMIT 1";
 $resq = $db->query($sql);
@@ -111,6 +114,48 @@ if ((int) $b->statut  === 0) { reply(200, ['ok' => false, 'status' => 'INACTIVE'
 
 $fk_user = (int) $b->fk_user;
 $nom     = trim($b->firstname . ' ' . $b->lastname);
+
+// ── 4bis. Le périmètre du pointage ───────────────────────────────────
+//
+// Sans ce contrôle, un badge enrôlé pour un compte hors périmètre créait de
+// VRAIS pointages, stockés en base et invisibles sur tous les écrans — qui
+// filtrent tous sur le périmètre. Le salarié badgeait, croyait avoir pointé,
+// et ses heures n'existaient nulle part. De la donnée fantôme sur le chemin
+// de la paie : le pire des deux défauts, parce qu'il ne se voit pas.
+//
+// Refuser est plus honnête qu'accepter. Un badge qui ne sert plus doit le
+// dire : celui qui n'obtient rien va voir son chef, et le problème se
+// découvre le jour même au lieu du jour de la paie.
+//
+// Même définition du périmètre que partout ailleurs — NULL ou 1 le laisse
+// dedans, seul un 0 explicite l'en sort.
+$hors_perimetre = ((int) $b->employee !== 1)
+    || ($b->concerne_pointage !== null && (int) $b->concerne_pointage === 0);
+
+if ($hors_perimetre) {
+    // La trace. Sans elle, personne ne saurait qu'il s'est présenté, et un
+    // « j'ai badgé » ne pourrait être ni confirmé ni démenti.
+    dol_syslog('DoliPointage : badge présenté par un compte hors périmètre du pointage'
+        . ' — fk_user=' . $fk_user . ' (' . $nom . '), uid=' . $uid
+        . '. Aucun pointage enregistré.', LOG_WARNING);
+
+    // On n'écrit RIEN. Ni pointage, ni file d'enrôlement : le badge est connu,
+    // il n'a rien à faire parmi les badges à enrôler.
+    //
+    // Le nom est renvoyé, comme sur un pointage réussi. Il dit à celui qui est
+    // devant le lecteur qu'il a bien été reconnu, et que le refus porte sur son
+    // compte et non sur son badge — « Badge non reconnu » l'enverrait chercher
+    // une panne de matériel.
+    //
+    // Et le message dit ce qui le concerne, pas la règle : « hors périmètre »
+    // ne veut rien dire pour qui n'a pas lu le paramétrage.
+    reply(200, [
+        'ok'      => false,
+        'status'  => 'OUT_OF_SCOPE',
+        'user'    => $nom,
+        'message' => 'Pointage non suivi pour ce compte',
+    ]);
+}
 
 // ── 5. Métier réutilisé : prochain pointage attendu ──────────────────
 $event    = new DolipointageEvent($db);
