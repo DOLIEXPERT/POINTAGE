@@ -248,6 +248,9 @@ td{padding:5px 8px;border:1px solid #ddd;text-align:center}
 td.day-label{text-align:left;font-weight:600}
 tr.semaine td{background:#eef2f7;font-weight:700;border-top:1px solid #c9d4e2;border-bottom:1px solid #c9d4e2}
 .sem-partielle{font-weight:400;color:#92400e;font-size:9px}
+.sem-theo{font-weight:400;color:#666}
+.sem-plus{font-weight:700;color:#1565a8}
+.sem-moins{font-weight:700;color:#9a3412}
 .note-semaines{font-size:9px;color:#666;margin:6px 2px 0;line-height:1.5}
 
 tr.weekend td{background:#f0f0f0;color:#aaa}
@@ -369,16 +372,30 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
         // au 06/09 n'apparaît sur le récapitulatif d'août que pour son lundi.
         // Le libellé le dit, sinon on croit à un oubli.
         $sem_minutes = [];
+        $sem_theo    = [];
         $sem_jours   = [];
         $sem_fin     = [];
         foreach ($jours_data as $jr_s) {
             $k = $jr_s['sem_cle'];
             if (!isset($sem_minutes[$k])) {
                 $sem_minutes[$k] = 0;
+                $sem_theo[$k]    = 0;
                 $sem_jours[$k]   = 0;
                 $sem_fin[$k]     = $jr_s['sem_fin'];
             }
             $sem_minutes[$k] += (int) $jr_s['minutes'];
+
+            // Le théorique de la semaine suit EXACTEMENT la règle du mois :
+            // les journées à venir n'y entrent pas, et un congé effectivement
+            // pris en sort — le salarié n'avait pas à faire ces heures.
+            //
+            // Reproduire cette règle n'est pas un raffinement : sans elle, la
+            // somme des théoriques hebdomadaires ne ferait plus le théorique
+            // du mois, et le document se contredirait d'une ligne à l'autre.
+            $est_conge = (!empty($jr_s['conge']) && (int) $jr_s['minutes'] === 0);
+            if (!$jr_s['futur'] && $jr_s['planifie'] && !$est_conge) {
+                $sem_theo[$k] += (int) $jr_s['theorique'];
+            }
             $sem_jours[$k]++;
         }
         $sem_precedente = null;
@@ -395,7 +412,18 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
                         au <?= dol_print_date(strtotime($sem_fin[$k]), 'day') ?><?php
                         // 7 jours attendus ; moins, c'est que le mois coupe la semaine.
                         if ($sem_jours[$k] < 7): ?> <span class="sem-partielle">semaine à cheval — <?= (int) $sem_jours[$k] ?> jour<?= $sem_jours[$k] > 1 ? 's' : '' ?> sur ce mois</span><?php endif; ?></td>
-                    <td><?= dolipointage_format_duration($sem_minutes[$k]) ?></td>
+                    <?php
+                    // Réalisé / théorique · écart — l'écart est la DIFFÉRENCE des
+                    // deux, comme le solde du mois, et non la somme des écarts
+                    // journaliers : une journée travaillée hors planning compte
+                    // dans le réalisé sans porter d'écart propre.
+                    $sem_ecart = $sem_minutes[$k] - $sem_theo[$k];
+                    ?>
+                    <td><?= dolipointage_format_duration($sem_minutes[$k]) ?>
+                        <span class="sem-theo">/ <?= dolipointage_format_duration($sem_theo[$k]) ?></span>
+                        <span class="<?= $sem_ecart < 0 ? 'sem-moins' : 'sem-plus' ?>">&middot;
+                            <?= $sem_ecart < 0 ? '&minus;' : '+' ?><?= dolipointage_format_duration(abs($sem_ecart)) ?></span>
+                    </td>
                     <td></td>
                 </tr>
             <?php endif; ?>
@@ -481,7 +509,12 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
                 <td class="day-label" colspan="6">Semaine du <?= dol_print_date(strtotime($k), 'day') ?>
                     au <?= dol_print_date(strtotime($sem_fin[$k]), 'day') ?><?php
                     if ($sem_jours[$k] < 7): ?> <span class="sem-partielle">semaine à cheval — <?= (int) $sem_jours[$k] ?> jour<?= $sem_jours[$k] > 1 ? 's' : '' ?> sur ce mois</span><?php endif; ?></td>
-                <td><?= dolipointage_format_duration($sem_minutes[$k]) ?></td>
+                <?php $sem_ecart = $sem_minutes[$k] - $sem_theo[$k]; ?>
+                <td><?= dolipointage_format_duration($sem_minutes[$k]) ?>
+                    <span class="sem-theo">/ <?= dolipointage_format_duration($sem_theo[$k]) ?></span>
+                    <span class="<?= $sem_ecart < 0 ? 'sem-moins' : 'sem-plus' ?>">&middot;
+                        <?= $sem_ecart < 0 ? '&minus;' : '+' ?><?= dolipointage_format_duration(abs($sem_ecart)) ?></span>
+                </td>
                 <td></td>
             </tr>
         <?php endif; ?>

@@ -165,23 +165,45 @@ if ($fk_user_seul > 0) {
     // semaine à cheval n'apparaît que pour ses journées de ce mois-ci.
     $sem_cle   = null;
     $sem_min   = 0;
+    $sem_theo  = 0;
     $sem_jours = 0;
+
+    // La ligne de semaine portait le seul réalisé et laissait cinq colonnes
+    // vides. Remarque du client : « les totaux (différences d'heures)
+    // n'apparaissent pas dans les sous-totaux ». On remplit les colonnes qui
+    // existent, on n'en ajoute pas.
+    //
+    // Le théorique suit la règle du mois — ni les journées à venir, ni les
+    // congés pris — sans quoi la somme des semaines ne ferait plus le total.
+    $ligne_semaine = function ($cle, $min, $theo, $jours) use ($out, $sep, $format) {
+        $fin   = date('Y-m-d', strtotime('sunday this week', strtotime($cle)));
+        $ecart = $min - $theo;
+        fputcsv($out, [
+            'Semaine',
+            'du ' . date('d/m/Y', strtotime($cle)) . ' au ' . date('d/m/Y', strtotime($fin)),
+            ($jours < 7 ? 'à cheval — ' . $jours . ' jour' . ($jours > 1 ? 's' : '') . ' sur ce mois' : ''),
+            dolipointage_format_duree($min,  $format),
+            dolipointage_format_duree($theo, $format),
+            ($ecart < 0 ? '-' : '+') . dolipointage_format_duree(abs($ecart), $format),
+            '',
+            $min, $theo, $ecart,
+        ], $sep);
+    };
 
     foreach ($recap['days'] as $ymd => $j) {
         $lundi = date('Y-m-d', strtotime('monday this week', strtotime($ymd)));
 
         if ($sem_cle !== null && $lundi !== $sem_cle) {
-            $fin = date('Y-m-d', strtotime('sunday this week', strtotime($sem_cle)));
-            fputcsv($out, ['Semaine',
-                'du ' . date('d/m/Y', strtotime($sem_cle)) . ' au ' . date('d/m/Y', strtotime($fin)),
-                ($sem_jours < 7 ? 'à cheval — ' . $sem_jours . ' jour' . ($sem_jours > 1 ? 's' : '') . ' sur ce mois' : ''),
-                dolipointage_format_duree($sem_min, $format),
-                '', '', '', $sem_min, '', '',
-            ], $sep);
-            $sem_min = 0; $sem_jours = 0;
+            $ligne_semaine($sem_cle, $sem_min, $sem_theo, $sem_jours);
+            $sem_min = 0; $sem_theo = 0; $sem_jours = 0;
         }
         $sem_cle  = $lundi;
         $sem_min += (int) $j['minutes'];
+
+        $est_conge = (!empty($j['conge']) && (int) $j['minutes'] === 0);
+        if (empty($j['futur']) && !empty($j['planifie']) && !$est_conge) {
+            $sem_theo += (int) $j['theorique'];
+        }
         $sem_jours++;
 
         $prevu = [];
@@ -203,13 +225,7 @@ if ($fk_user_seul > 0) {
 
     // La dernière semaine, que la boucle n'a pas eu l'occasion de clore.
     if ($sem_cle !== null) {
-        $fin = date('Y-m-d', strtotime('sunday this week', strtotime($sem_cle)));
-        fputcsv($out, ['Semaine',
-            'du ' . date('d/m/Y', strtotime($sem_cle)) . ' au ' . date('d/m/Y', strtotime($fin)),
-            ($sem_jours < 7 ? 'à cheval — ' . $sem_jours . ' jour' . ($sem_jours > 1 ? 's' : '') . ' sur ce mois' : ''),
-            dolipointage_format_duree($sem_min, $format),
-            '', '', '', $sem_min, '', '',
-        ], $sep);
+        $ligne_semaine($sem_cle, $sem_min, $sem_theo, $sem_jours);
     }
 
     $solde = $recap['total_minutes'] - $recap['total_theorique'];
