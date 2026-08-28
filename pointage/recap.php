@@ -20,8 +20,12 @@ if (!$user->hasRight('dolipointage', 'consulter_tous')) { accessforbidden(); }
 // PARAMÈTRES
 // ─────────────────────────────────────────────────────────────────────
 $fk_user_target = (int)GETPOST('fk_user', 'int');
-$month          = (int)(GETPOST('month','int') ?: date('m'));
-$year           = (int)(GETPOST('year', 'int') ?: date('Y'));
+// filter_month / filter_year en second : depuis le 28/08, « Générer PDF » est
+// un bouton de la barre du tableau de bord, et cette barre nomme sa période
+// comme le tableau. Sans cet alias, le récapitulatif s'ouvrirait sur le mois
+// courant tout en affichant le mois demandé dans son titre — un document faux.
+$month          = (int)(GETPOST('month','int') ?: GETPOST('filter_month','int') ?: date('m'));
+$year           = (int)(GETPOST('year', 'int') ?: GETPOST('filter_year', 'int') ?: date('Y'));
 
 if ($fk_user_target <= 0) {
     header('Location: index.php'); exit;

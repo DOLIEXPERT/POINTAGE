@@ -274,8 +274,6 @@ print <<<CSS
 .dp-topbar{display:flex;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:28px}
 .dp-title{font-size:20px;font-weight:500;margin:0}
 .dp-sub{font-size:13px;color:#888;margin-top:3px}
-.dp-period{display:flex;align-items:center;gap:6px}
-.dp-period select{font-size:13px;padding:6px 10px;border:1px solid #d1d5db;border-radius:6px;background:#fff;color:#111;height:34px}
 .dp-btn-primary{font-size:13px;padding:6px 18px;border-radius:6px;background:var(--butactionbg);color:var(--textbutaction);border:none;cursor:pointer;height:34px}
 .dp-btn-primary:hover{opacity:.85}
 .dp-section{font-size:15px;font-weight:500;color:#397f8c;text-transform:uppercase;letter-spacing:.8px;margin:0 0 14px;align-items:center;gap:10px}
@@ -324,11 +322,6 @@ print <<<CSS
 .dp-btn-sm{font-size:12px;padding:4px 12px;border:1px solid #e5e7eb;border-radius:6px;background:#fff;color:#555;cursor:pointer;text-decoration:none;display:inline-block}
 .dp-btn-sm:hover{background:#f9fafb;color:#111}
 .dp-actions{display:flex;gap:6px;justify-content:flex-end}
-.dp-export{display:flex;align-items:center;gap:8px;padding:14px 16px;border:1px solid #e5e7eb;border-radius:10px;flex-wrap:wrap;background:#fafafa}
-.dp-export select{font-size:13px;padding:5px 10px;border:1px solid #d1d5db;border-radius:6px;background:#fff;color:#111;height:32px}
-.dp-export .dp-lbl{font-size:12px;color:#888;white-space:nowrap}
-.dp-btn-export{font-size:13px;padding:5px 18px;border-radius:6px;background:#111;color:#fff;border:none;cursor:pointer;height:32px;margin-left:auto}
-.dp-btn-export:hover{background:#333}
 .dp-shortcuts{display:flex;gap:8px;flex-wrap:wrap;margin-top:24px}
 .dp-shortcut{font-size:13px;padding:7px 14px;border:1px solid #e5e7eb;border-radius:6px;color:#555;text-decoration:none;background:#fff}
 .dp-shortcut:hover{background:#f9fafb;color:#111}
@@ -351,15 +344,39 @@ print <<<CSS
 .dp-scenario-note{font-size:13px;color:#888;margin-top:10px;line-height:1.5}
 .dp-scenario-avert{border-top:1px dashed #e5e7eb;padding-top:9px}
 .dp-btn-primary:disabled{opacity:.45;cursor:not-allowed}
+/* Barre d'outils unique — periode, employe, format et les trois actions */
+.dp-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;margin:0}
+.dp-toolbar select{font-size:13px;padding:6px 10px;border:1px solid #d1d5db;border-radius:6px;background:#fff;color:#111;height:34px}
+/* Les deux exports forment un bloc insécable : la colonne de Dolibarr fait
+   760 px et la barre en demande 880, elle se replie donc sur deux lignes.
+   Sans ce groupe, « Exporter CSV » restait seul en bout de première ligne et
+   « Générer PDF » tombait à la seconde — deux boutons de même nature séparés
+   par un retour à la ligne. */
+.dp-toolbar .dp-toolbar-exports{display:flex;align-items:center;gap:8px;margin-left:10px}
+.dp-toolbar .dp-pdf-wrap{display:inline-flex}
 </style>
 CSS;
 
 print '<div class="dp-page">';
 
-// ── Barre supérieure ──────────────────────────────────────────────────
+// ── Barre d'outils ────────────────────────────────────────────────────
+// UNE SEULE barre, demande du client du 28/08. Le bloc « Export PDF mensuel »
+// qui vivait en bas de page rejouait les mêmes sélecteurs de mois et d'année
+// que celui du haut : deux périodes à l'écran, et rien ne disait laquelle
+// s'appliquait à quoi. Il n'y en a plus qu'une.
+//
+// Le sélecteur d'employé NE FILTRE PAS le tableau — il désigne la cible des
+// deux exports, rien d'autre. C'est pour cela que le calcul du tableau ne lit
+// jamais $export_fk_user : la variable ne sert qu'à réafficher le choix.
+
+// Format des durées, pour l'export CSV de cet écran. Demande du client du
+// 26/08 : « en centièmes d'heure ou en heures normales (1,5 heure = 1h30) ».
+$format_export  = (GETPOST('format', 'alpha') === 'centiemes') ? 'centiemes' : 'hm';
+$export_fk_user = (int) GETPOST('fk_user', 'int');
+
 print '<div class="dp-topbar">';
-print '<form method="GET" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" style="display:contents;">';
-print '<div class="dp-period">';
+print '<form method="GET" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" class="dp-toolbar">';
+
 print '<select name="filter_month">';
 for ($m = 1; $m <= 12; $m++) {
     $sel = ($m == $filter_month) ? ' selected' : '';
@@ -372,31 +389,80 @@ for ($y = (int)date('Y')-1; $y <= (int)date('Y')+1; $y++) {
     print '<option value="'.$y.'"'.$sel.'>'.$y.'</option>';
 }
 print '</select>';
-print '<button type="submit" class="dp-btn-primary">Afficher</button>';
 
-// Format des durées, pour tous les exports de cet écran. Demande du client du
-// 26/08 : « en centièmes d'heure ou en heures normales (1,5 heure = 1h30) ».
-$format_export = (GETPOST('format', 'alpha') === 'centiemes') ? 'centiemes' : 'hm';
-print '<select name="format" title="Format des durées dans les exports">';
+print '<select name="fk_user" id="dp-export-user" style="min-width:190px"'
+    . ' title="Employé visé par les exports. Le tableau, lui, affiche toujours tout le monde.">';
+print '<option value="">Tous les employés</option>';
+foreach ($employees as $emp_o) {
+    $uid_o = (int) $emp_o->rowid;
+    $sel   = ($uid_o === $export_fk_user) ? ' selected' : '';
+    print '<option value="'.$uid_o.'"'.$sel.'>'.dol_escape_htmltag(trim($emp_o->firstname.' '.$emp_o->lastname)).'</option>';
+}
+print '</select>';
+
+// Le PDF sort toujours en heures et minutes : c'est un document qu'on imprime
+// et qu'on signe. Le titre le dit plutôt que de laisser croire que ce choix
+// vaut pour les deux boutons.
+print '<select name="format" title="Format des durées de l\'export CSV. Le récapitulatif PDF reste en heures et minutes.">';
 print '<option value="hm"' . ($format_export === 'hm' ? ' selected' : '') . '>heures et minutes</option>';
 print '<option value="centiemes"' . ($format_export === 'centiemes' ? ' selected' : '') . '>centièmes d\'heure</option>';
 print '</select>';
 
-// Export de la synthèse du mois affiché, tous employés confondus. Les chiffres
-// sont ceux de cet écran : l'export appelle la même méthode de calcul.
-//
-// BOUTON DE SOUMISSION, ET NON PLUS LIEN. Un lien portait le mois DÉJÀ CHARGÉ :
-// changer le sélecteur sans cliquer « Afficher » exportait le mois précédent,
-// sans que rien ne le signale. Le chef de projet a exporté août en croyant
-// exporter juillet. formaction envoie les sélecteurs tels qu'ils sont à
-// l'écran — le bouton ne peut plus mentir sur ce qu'il exporte.
-print '<button type="submit" formaction="export_csv.php" class="dp-btn-primary"'
-    . ' style="margin-left:8px"'
-    . ' title="Une ligne par employé : heures théoriques et réalisées, solde, absences, congés, retards">'
+print '<button type="submit" class="dp-btn-primary">Afficher</button>';
+
+print '<span class="dp-toolbar-exports">';
+
+// BOUTONS DE SOUMISSION, ET NON DES LIENS. Un lien portait le mois DÉJÀ
+// CHARGÉ : changer le sélecteur sans cliquer « Afficher » exportait le mois
+// précédent, sans que rien ne le signale. Le chef de projet a exporté août en
+// croyant exporter juillet. formaction envoie les sélecteurs tels qu'ils sont
+// à l'écran — les boutons ne peuvent plus mentir sur ce qu'ils exportent.
+print '<button type="submit" formaction="export_csv.php" class="dp-btn-primary" id="dp-csv-btn"'
+    . ' title="'.dol_escape_htmltag($export_fk_user > 0
+        ? 'Le détail jour par jour de l\'employé choisi, avec les sous-totaux hebdomadaires'
+        : 'Une ligne par employé : heures théoriques et réalisées, solde, absences, congés, retards').'">'
     . 'Exporter CSV</button>';
-print '</div>';
+
+// Le récapitulatif est le document d'UN employé. Sans employé choisi, il n'y a
+// pas de document à produire : le bouton est grisé et dit pourquoi, plutôt que
+// d'ouvrir celui d'un employé pris au hasard dans la liste.
+// L'infobulle est portée par l'enveloppe : un bouton désactivé ne reçoit pas
+// les événements de souris, et son propre title ne s'afficherait jamais.
+print '<span class="dp-pdf-wrap" id="dp-pdf-wrap" title="'.dol_escape_htmltag($export_fk_user > 0
+        ? 'Le récapitulatif mensuel de l\'employé choisi, prêt à imprimer'
+        : 'Choisissez un employé pour générer son récapitulatif').'">';
+print '<button type="submit" formaction="recap.php" formtarget="_blank" class="dp-btn-primary" id="dp-pdf-btn"'
+    . ($export_fk_user > 0 ? '' : ' disabled').'>Générer PDF</button>';
+print '</span>';   // .dp-pdf-wrap
+print '</span>';   // .dp-toolbar-exports
+
 print '</form>';
 print '</div>';
+
+print <<<'JSBAR'
+<script>
+(function () {
+    var sel  = document.getElementById('dp-export-user');
+    var btn  = document.getElementById('dp-pdf-btn');
+    var wrap = document.getElementById('dp-pdf-wrap');
+    var csv  = document.getElementById('dp-csv-btn');
+    if (!sel || !btn || !wrap) { return; }
+    var PDF_OK   = "Le récapitulatif mensuel de l'employé choisi, prêt à imprimer";
+    var PDF_VIDE = "Choisissez un employé pour générer son récapitulatif";
+    var CSV_UN   = "Le détail jour par jour de l'employé choisi, avec les sous-totaux hebdomadaires";
+    var CSV_TOUS = "Une ligne par employé : heures théoriques et réalisées, solde, absences, congés, retards";
+    function maj() {
+        var un = (sel.value !== '');
+        btn.disabled = !un;
+        wrap.setAttribute('title', un ? PDF_OK : PDF_VIDE);
+        if (csv) { csv.setAttribute('title', un ? CSV_UN : CSV_TOUS); }
+    }
+    sel.addEventListener('change', maj);
+    maj();
+})();
+</script>
+JSBAR;
+print PHP_EOL;
 
 // ── Scénario de planning ─────────────────────────────────────────────
 $periode_scenario = dolipointage_scenario_periode_courante($db);
@@ -703,35 +769,9 @@ print '<td><div class="dp-bar-wrap"><div class="dp-bar-bg"><div class="dp-bar-fg
     print '</tbody></table></div>';
 }
 
-// ── Export PDF ────────────────────────────────────────────────────────
-print '<div class="dp-divider"></div>';
-print '<div class="dp-section">Export PDF mensuel</div>';
-print '<form method="GET" action="recap.php" target="_blank">';
-print '<div class="dp-export">';
-print '<span class="dp-lbl">Employé</span>';
-print '<select name="fk_user" required style="min-width:180px;">';
-print '<option value="">— Choisir —</option>';
-foreach ($employees as $emp) {
-    $uid = (int)$emp->rowid;
-    $nom = trim($emp->firstname.' '.$emp->lastname);
-    print '<option value="'.$uid.'">'.dol_escape_htmltag($nom).'</option>';
-}
-print '</select>';
-print '<select name="month">';
-for ($m = 1; $m <= 12; $m++) {
-    $sel = ($m == $filter_month) ? ' selected' : '';
-    print '<option value="'.$m.'"'.$sel.'>'.dol_escape_htmltag($mois_labels_fr[$m]).'</option>';
-}
-print '</select>';
-print '<select name="year">';
-for ($y = (int)date('Y')-1; $y <= (int)date('Y')+1; $y++) {
-    $sel = ($y == $filter_year) ? ' selected' : '';
-    print '<option value="'.$y.'"'.$sel.'>'.$y.'</option>';
-}
-print '</select>';
-print '<button type="submit" class="butAction" style="font-size:13px;padding:6px 14px;margin-left:auto;">Générer PDF</button>';
-print '</div>';
-print '</form>';
+// Le bloc « Export PDF mensuel » se tenait ici. Il a rejoint la barre d'outils
+// du haut le 28/08 : deux jeux de sélecteurs de période sur le même écran, et
+// rien pour dire lequel commandait quoi.
 
 // ── Raccourcis ────────────────────────────────────────────────────────
 print '<div class="dp-shortcuts">';
