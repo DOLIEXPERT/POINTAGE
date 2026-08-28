@@ -27,6 +27,15 @@ CREATE TABLE IF NOT EXISTS llx_dolipointage_user_config (
     alerte_retard       TINYINT(1)   NOT NULL DEFAULT 1,                -- 1 = alertes retard actives pour cet employé
     seuil_hsup          SMALLINT     NULL,                              -- surcharge du seuil global d'heures sup (NULL = valeur globale)
 
+    -- NULL, et non NOT NULL DEFAULT 1 comme alerte_retard deux lignes plus
+    -- haut. Une colonne créée avec une valeur par défaut inscrit cette valeur
+    -- dans toutes les lignes existantes au moment de l'ALTER : on ne peut plus
+    -- distinguer « le client a coché » de « la migration a coché ». C'est le
+    -- constat 4.19, et c'est la raison de ce NULL.
+    -- Lecture : NULL ou 1 → obligation active. Le comportement d'aujourd'hui
+    -- est donc conservé sans que la migration écrive dans une seule ligne.
+    justification_obligatoire TINYINT(1) NULL DEFAULT NULL,             -- 0 = la fenêtre garde son bouton Fermer
+
     -- ── OBSOLÈTE — supprimé en phase B, ne plus alimenter ────────────
     heure_entree_matin  TIME         NULL DEFAULT '08:00:00',           -- OBSOLÈTE → planning.heure_debut du 1er créneau
     heure_entree_aprem  TIME         NULL DEFAULT '13:30:00',           -- OBSOLÈTE → planning.heure_debut du 2e créneau

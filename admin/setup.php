@@ -90,6 +90,103 @@ if ($action === 'update' && $user->hasRight('dolipointage', 'administrer')) {
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// INTERRUPTEUR GLOBAL — obligation de justifier
+//
+// Retour client du 28/08, point 4. Ce réglage n'est PAS une constante : il vit
+// employé par employé, dans dolipointage_user_config. L'interrupteur écrit
+// donc dans toutes les lignes du périmètre — c'est un geste, pas un paramètre.
+//
+// D'où une action séparée, et non une case dans le formulaire principal : une
+// case y serait réécrite à chaque « Enregistrer », et un administrateur venu
+// changer l'heure du contrôle du soir remettrait à plat, sans le savoir, les
+// réglages individuels de tout l'atelier.
+//
+// C'est aussi ce geste qui fait disparaître les NULL. Il est volontaire, et
+// c'est précisément par lui que le client dit ce qu'il veut.
+// ─────────────────────────────────────────────────────────────────────
+if (($action === 'justif_globale_on' || $action === 'justif_globale_off')
+    && $user->hasRight('dolipointage', 'administrer')) {
+
+    $valeur = ($action === 'justif_globale_on') ? 1 : 0;
+    $ent    = (int) $conf->entity;
+    $erreur = '';
+
+    $db->begin();
+
+    // 1. Les employés du périmètre qui n'ont aucune ligne de configuration.
+    //    Sans cette création, « décocher tous » les laisserait à NULL, donc à
+    //    « obligation active » : l'écran aurait annoncé un geste qui ne les
+    //    aurait pas touchés.
+    //
+    //    En deux temps — SELECT puis INSERT — plutôt qu'un INSERT ... SELECT
+    //    qui lirait la table pendant qu'il l'écrit.
+    $sql_manquants = "SELECT u.rowid FROM " . MAIN_DB_PREFIX . "user u"
+        . " WHERE u.statut = 1 AND u.employee = 1"
+        . " AND u.entity IN (0, " . $ent . ")"
+        . " AND u.rowid NOT IN (SELECT c.fk_user FROM " . MAIN_DB_PREFIX . "dolipointage_user_config c"
+        . "                      WHERE c.entity = " . $ent . ")";
+    $res_m = $db->query($sql_manquants);
+    if (!$res_m) {
+        $erreur = $db->lasterror();
+    } else {
+        $manquants = [];
+        while ($o = $db->fetch_object($res_m)) { $manquants[] = (int) $o->rowid; }
+        $db->free($res_m);
+
+        foreach ($manquants as $uid_m) {
+            $sql_i = "INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_user_config"
+                . " (entity, fk_user, date_creation, fk_user_maj)"
+                . " VALUES (" . $ent . ", " . $uid_m . ", '" . $db->idate(dol_now()) . "', " . (int) $user->id . ")";
+            if (!$db->query($sql_i)) { $erreur = $db->lasterror(); break; }
+        }
+    }
+
+    // 2. Puis la valeur, sur le périmètre du pointage — la même définition que
+    //    partout ailleurs dans le module.
+    if ($erreur === '') {
+        $sql_maj = "UPDATE " . MAIN_DB_PREFIX . "dolipointage_user_config"
+            . " SET justification_obligatoire = " . $valeur
+            . ", fk_user_maj = " . (int) $user->id
+            . " WHERE entity = " . $ent
+            . " AND concerne_pointage = 1";
+        if (!$db->query($sql_maj)) { $erreur = $db->lasterror(); }
+    }
+
+    if ($erreur !== '') {
+        $db->rollback();
+        setEventMessages('Rien n\'a été modifié : ' . $erreur, null, 'errors');
+    } else {
+        $db->commit();
+        // On annonce L'ÉTAT OBTENU, et non le nombre de lignes modifiées.
+        // affected_rows ne compte que les lignes dont la valeur a réellement
+        // changé : réactiver une obligation déjà active partout aurait affiché
+        // « activée pour 0 employé », ce qui est faux pour qui lit l'écran.
+        //
+        // Le compte porte sur les EMPLOYÉS, comme celui affiché juste au-dessus
+        // par l'écran. Compter les lignes de user_config donnerait un autre
+        // chiffre — la table peut garder la configuration d'un compte désactivé
+        // depuis — et le message contredirait l'état affiché deux secondes plus
+        // tard.
+        $res_c = $db->query("SELECT COUNT(*) AS n"
+            . " FROM " . MAIN_DB_PREFIX . "user u"
+            . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
+            . "   ON c.fk_user = u.rowid AND c.entity = " . $ent
+            . " WHERE u.statut = 1 AND u.employee = 1"
+            . " AND u.entity IN (0, " . $ent . ")"
+            . " AND (c.concerne_pointage IS NULL OR c.concerne_pointage = 1)");
+        $n = ($res_c && ($o = $db->fetch_object($res_c))) ? (int) $o->n : 0;
+        if ($res_c) { $db->free($res_c); }
+        setEventMessages($valeur
+            ? 'Obligation de justifier active pour les ' . $n . ' employés du périmètre.'
+            : 'Obligation de justifier levée pour les ' . $n . ' employés du périmètre.',
+            null, 'mesgs');
+    }
+
+    header('Location: ' . $_SERVER['PHP_SELF']);
+    exit;
+}
+
 // Régénération de la clé API de la pointeuse (re-chiffrée pour CETTE instance)
 if ($action === 'regen_apikey' && $user->hasRight('dolipointage', 'administrer')) {
     $newkey = bin2hex(random_bytes(16));
@@ -110,6 +207,34 @@ $retard_defaut   = getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT',   10);
 $responsable_id  = getDolGlobalInt('DOLIPOINTAGE_RESPONSABLE_ID',  1);
 $seuil_hsup      = getDolGlobalInt('DOLIPOINTAGE_SEUIL_HSUP',        10);
 $hsup_grace      = getDolGlobalInt('DOLIPOINTAGE_HSUP_JOURS_GRACE',   5);
+
+// État de l'obligation de justifier — DEUX chiffres, et non un booléen.
+//
+// L'état peut être mixte : sept employés soumis, cinq dispensés. Une case à
+// cocher unique devrait alors afficher quelque chose, et ce quelque chose
+// serait faux pour une partie de l'atelier. Deux boutons et un compte disent
+// la vérité dans les trois situations.
+//
+// Le comptage porte sur les EMPLOYÉS, pas sur les lignes de configuration :
+// un employé sans ligne est soumis à l'obligation, exactement comme un
+// employé dont la colonne est NULL. La jointure externe et le CASE
+// reproduisent la règle « NULL ou 1 → obligation active ».
+$oblig_total  = 0;
+$oblig_actifs = 0;
+$sql_oblig = "SELECT COUNT(*) AS total,"
+    . " SUM(CASE WHEN c.justification_obligatoire = 0 THEN 0 ELSE 1 END) AS actifs"
+    . " FROM " . MAIN_DB_PREFIX . "user u"
+    . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
+    . "   ON c.fk_user = u.rowid AND c.entity = " . (int) $conf->entity
+    . " WHERE u.statut = 1 AND u.employee = 1"
+    . " AND u.entity IN (0, " . (int) $conf->entity . ")"
+    . " AND (c.concerne_pointage IS NULL OR c.concerne_pointage = 1)";
+$res_oblig = $db->query($sql_oblig);
+if ($res_oblig && ($o_ob = $db->fetch_object($res_oblig))) {
+    $oblig_total  = (int) $o_ob->total;
+    $oblig_actifs = (int) $o_ob->actifs;
+}
+if ($res_oblig) { $db->free($res_oblig); }
 $telegram_token   = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_TOKEN',   '');
 $telegram_chat_id = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_CHAT_ID', '');
 $heure_cron       = getDolGlobalString('DOLIPOINTAGE_HEURE_CRON',        '20:00');
@@ -336,6 +461,72 @@ print '<input type="submit" class="button button-save" value="' . $langs->trans(
 print '</div>';
 
 print '</form>';
+
+// ── Obligation de justifier ───────────────────────────────────────────
+//
+// HORS du formulaire principal, et volontairement. Ce réglage ne s'enregistre
+// pas avec les autres : il ne vit pas dans une constante mais dans la ligne de
+// chaque employé, et il n'a d'effet que lorsqu'on le déclenche exprès.
+//
+// Deux boutons plutôt qu'une case à cocher. L'état peut être mixte, et une
+// case unique devrait alors afficher coché ou décoché — faux dans les deux
+// sens pour une partie de l'atelier. Les deux boutons ne prétendent rien : ils
+// proposent un geste, et la phrase au-dessus dit où en est l'atelier.
+print '<br>';
+print '<table class="noborder centpercent">';
+print '<tr class="liste_titre"><td colspan="2"><b>Obligation de justifier</b></td></tr>';
+
+print '<tr class="oddeven">';
+print '<td class="titlefield">État actuel</td>';
+print '<td>';
+if ($oblig_total === 0) {
+    print '<span class="opacitymedium">Aucun employé dans le périmètre du pointage.</span>';
+} elseif ($oblig_total === 1) {
+    // Un seul employé au périmètre : les phrases au pluriel deviendraient
+    // fausses, et « 1 employé sur 1 » se lit mal.
+    print ($oblig_actifs === 1)
+        ? "<b>Le seul employé du périmètre</b> doit expliquer ses écarts."
+        : "<b>Le seul employé du périmètre</b> n'est pas tenu d'expliquer ses écarts.";
+} elseif ($oblig_actifs === $oblig_total) {
+    print '<b>Les ' . $oblig_total . ' employés</b> doivent expliquer leurs écarts.';
+} elseif ($oblig_actifs === 0) {
+    print 'Aucun des <b>' . $oblig_total . ' employés</b> n\'est tenu d\'expliquer ses écarts.';
+} else {
+    $dispenses = $oblig_total - $oblig_actifs;
+    print '<b>' . $oblig_actifs . ' employé' . ($oblig_actifs > 1 ? 's' : '')
+        . ' sur ' . $oblig_total . '</b> doi' . ($oblig_actifs > 1 ? 'vent' : 't')
+        . ' expliquer ' . ($oblig_actifs > 1 ? 'leurs écarts' : 'ses écarts') . '.';
+    print ' <span class="opacitymedium">'
+        . ($dispenses > 1
+            ? 'Les ' . $dispenses . ' autres voient la fenêtre, mais peuvent la fermer.'
+            : "L'autre voit la fenêtre, mais peut la fermer.")
+        . '</span>';
+}
+print '</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>Appliquer à tous</td>';
+print '<td>';
+foreach ([
+    'justif_globale_on'  => ['Cocher tous les employés',   'Chaque employé devra expliquer ses écarts avant de fermer la fenêtre.'],
+    'justif_globale_off' => ['Décocher tous les employés', 'La fenêtre s\'ouvrira toujours sur l\'écart, mais restera fermable.'],
+] as $act => $b) {
+    print '<form action="' . $_SERVER['PHP_SELF'] . '" method="POST" style="display:inline">';
+    print '<input type="hidden" name="token" value="' . newToken() . '">';
+    print '<input type="hidden" name="action" value="' . $act . '">';
+    print '<input type="submit" class="button" value="' . dol_escape_htmltag($b[0]) . '"'
+        . ' title="' . dol_escape_htmltag($b[1]) . '"'
+        . ' style="margin-right:8px">';
+    print '</form>';
+}
+print '<br><span class="opacitymedium" style="font-size:12px">'
+    . 'Coche ou décoche tous les employés. Vous pouvez ensuite ajuster individuellement dans '
+    . '<a href="setup_employees.php">Paramètres employés</a>.</span>';
+print '</td>';
+print '</tr>';
+
+print '</table>';
 
 // ── Pointeuse NFC — Clé API ───────────────────────────────────────────
 $apikey = getDolGlobalString('DOLIPOINTAGE_API_KEY', '');

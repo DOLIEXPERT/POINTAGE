@@ -34,6 +34,7 @@ if ($action === 'update_employees' && $user->hasRight('dolipointage', 'parametre
     $seuils_aprem      = GETPOST('seuil_retard_aprem',  'array:int');
     $durees            = GETPOST('duree_journee',        'array:int');
     $alertes           = GETPOST('alerte_retard',        'array:int');
+    $obligations       = GETPOST('justification_obligatoire', 'array:int');
 
     foreach ($user_ids as $uid) {
         $uid = (int) $uid;
@@ -42,10 +43,23 @@ if ($action === 'update_employees' && $user->hasRight('dolipointage', 'parametre
         // Récupération et validation des valeurs pour cet employé
         $heure_matin = isset($heures_matin[$uid]) ? $heures_matin[$uid] : '08:00';
         $heure_aprem = isset($heures_aprem[$uid]) ? $heures_aprem[$uid] : '13:30';
-        $seuil_matin = isset($seuils_matin[$uid]) ? (int)$seuils_matin[$uid] : 10;
-        $seuil_aprem = isset($seuils_aprem[$uid]) ? (int)$seuils_aprem[$uid] : 10;
+        // Même repli qu'à l'affichage : le seuil global, et non 10 en dur. Ce
+        // cas ne se produit que si le champ manque du formulaire, mais les deux
+        // valeurs doivent venir de la même source — sinon elles divergeront le
+        // jour où l'une des deux sera corrigée seule.
+        $seuil_global = getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10);
+        $seuil_matin = isset($seuils_matin[$uid]) ? (int)$seuils_matin[$uid] : $seuil_global;
+        $seuil_aprem = isset($seuils_aprem[$uid]) ? (int)$seuils_aprem[$uid] : $seuil_global;
         $duree       = isset($durees[$uid])        ? (int)$durees[$uid]       : 480;
         $alerte      = isset($alertes[$uid])       ? 1 : 0;
+        // Cet écran écrit une valeur EXPLICITE pour chaque employé affiché,
+        // exactement comme il le fait déjà pour alerte_retard : ce qui est à
+        // l'écran est ce qui part en base. Le NULL disparaît donc au premier
+        // enregistrement — sans changer aucun comportement, la case cochée
+        // valant 1 et NULL valant déjà « obligation active ».
+        // Ce que le NULL protégeait, c'était la MIGRATION : elle ne s'est pas
+        // prononcée à la place du client. Un enregistrement de cet écran, si.
+        $oblig       = isset($obligations[$uid])   ? 1 : 0;
 
         // Validation format heure HH:MM
         if (!preg_match('/^\d{2}:\d{2}$/', $heure_matin)) $heure_matin = '08:00';
@@ -73,13 +87,15 @@ if ($action === 'update_employees' && $user->hasRight('dolipointage', 'parametre
                 . " seuil_retard_matin = " . $seuil_matin . ","
                 . " seuil_retard_aprem = " . $seuil_aprem . ","
                 . " duree_journee = "      . $duree . ","
-                . " alerte_retard = "      . $alerte
+                . " alerte_retard = "      . $alerte . ","
+                . " justification_obligatoire = " . $oblig
                 . " WHERE fk_user = " . $uid
                 . " AND entity = " . (int)$conf->entity;
         } else {
             $sql = "INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_user_config"
                 . " (entity, fk_user, heure_entree_matin, heure_entree_aprem,"
-                . "  seuil_retard_matin, seuil_retard_aprem, duree_journee, alerte_retard, date_creation)"
+                . "  seuil_retard_matin, seuil_retard_aprem, duree_journee, alerte_retard,"
+                . "  justification_obligatoire, date_creation)"
                 . " VALUES ("
                 . (int)$conf->entity . ","
                 . $uid . ","
@@ -89,6 +105,7 @@ if ($action === 'update_employees' && $user->hasRight('dolipointage', 'parametre
                 . $seuil_aprem . ","
                 . $duree . ","
                 . $alerte . ","
+                . $oblig . ","
                 . "'" . $db->idate(dol_now()) . "')";
         }
 
@@ -113,7 +130,7 @@ if ($action === 'update_employees' && $user->hasRight('dolipointage', 'parametre
 $sql_emp = "SELECT u.rowid, u.firstname, u.lastname, u.login,"
     . " c.heure_entree_matin, c.heure_entree_aprem,"
     . " c.seuil_retard_matin, c.seuil_retard_aprem,"
-    . " c.duree_journee, c.alerte_retard"
+    . " c.duree_journee, c.alerte_retard, c.justification_obligatoire"
     . " FROM " . MAIN_DB_PREFIX . "user u"
     . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
     . "   ON c.fk_user = u.rowid AND c.entity = " . (int)$conf->entity
@@ -229,6 +246,11 @@ if ($mode_journee == 2) {
 }
 print '<td class="center" style="min-width:100px">Durée journée<br><small>théorique</small></td>';
 print '<td class="center" style="min-width:80px">Alertes<br><small>retard</small></td>';
+// Retour client du 28/08, point 4. Décochée, la fenêtre de l'espace employé
+// s'ouvre toujours mais garde son bouton Fermer.
+print '<td class="center" style="min-width:110px"'
+    . ' title="Décochée : la fenêtre s\'ouvre toujours sur l\'écart, mais le salarié peut la fermer sans répondre.">'
+    . 'Justification<br><small>obligatoire</small></td>';
 print '</tr>';
 
 foreach ($employees as $i => $emp) {
@@ -238,10 +260,25 @@ foreach ($employees as $i => $emp) {
     // Valeurs par défaut si pas de config individuelle
     $h_matin = $emp->heure_entree_matin ? substr($emp->heure_entree_matin, 0, 5) : '08:00';
     $h_aprem = $emp->heure_entree_aprem ? substr($emp->heure_entree_aprem, 0, 5) : '13:30';
-    $s_matin = ($emp->seuil_retard_matin !== null) ? (int)$emp->seuil_retard_matin : 10;
-    $s_aprem = ($emp->seuil_retard_aprem !== null) ? (int)$emp->seuil_retard_aprem : 10;
+    // Le repli est le SEUIL GLOBAL, et non 10 en dur.
+    //
+    // Sans ligne de configuration, le moteur applique DOLIPOINTAGE_RETARD_DEFAUT
+    // (voir checkRetard et getJourneeCalcul, qui replient tous deux sur cette
+    // constante). Écrire 10 ici affichait 10 à un employé qui bénéficiait de 15
+    // — un écran qui ment sur une tolérance, donc sur un retard, donc sur une
+    // pièce qui accompagne la paie.
+    //
+    // Et comme cet écran réécrit ce qu'il affiche, le premier enregistrement
+    // transformait l'affichage faux en valeur en base : quatre employés sont
+    // passés de 15 à 10 minutes le 28/08, sans que personne l'ait demandé.
+    $seuil_global = getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10);
+    $s_matin = ($emp->seuil_retard_matin !== null) ? (int)$emp->seuil_retard_matin : $seuil_global;
+    $s_aprem = ($emp->seuil_retard_aprem !== null) ? (int)$emp->seuil_retard_aprem : $seuil_global;
     $duree   = $emp->duree_journee ? (int)$emp->duree_journee : 480;
     $alerte  = ($emp->alerte_retard !== null) ? (int)$emp->alerte_retard : 1;
+    // Même lecture que dans la classe : NULL → obligation active. La colonne
+    // est NULL partout au lendemain de la migration, qui n'a rien écrit.
+    $oblig   = ($emp->justification_obligatoire !== null) ? (int)$emp->justification_obligatoire : 1;
 
     // Affichage durée journée en heures/minutes
     $duree_h   = intdiv($duree, 60);
@@ -320,6 +357,13 @@ foreach ($employees as $i => $emp) {
     print '<td class="center">';
     print '<input type="checkbox" name="alerte_retard[' . $uid . ']"'
         . ' value="1"' . ($alerte ? ' checked' : '')
+        . ' class="flat" style="width:18px;height:18px;cursor:pointer">';
+    print '</td>';
+
+    // Justification obligatoire
+    print '<td class="center">';
+    print '<input type="checkbox" name="justification_obligatoire[' . $uid . ']"'
+        . ' value="1"' . ($oblig ? ' checked' : '')
         . ' class="flat" style="width:18px;height:18px;cursor:pointer">';
     print '</td>';
 

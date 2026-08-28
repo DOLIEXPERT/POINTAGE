@@ -192,6 +192,15 @@ foreach ($recap['days'] as $ymd => $j) {
 $mois_ouvert = dolipointage_mois_ouvert($date_start);
 $motif_ferme = dolipointage_motif_mois_ferme($date_start);
 
+// L'obligation d'expliquer s'applique-t-elle à CE salarié ? Retour client du
+// 28/08, point 4. Quand elle ne s'applique pas, la fenêtre s'ouvre toujours —
+// il doit voir son écart, c'est le sens de cet écran — mais elle garde son
+// bouton Fermer. On informe au lieu de retenir.
+//
+// La règle « NULL ou 1 → obligation active » vit dans la classe, une seule
+// fois : cet écran ne fait que la consulter.
+$obligation = $moteur->justificationObligatoire($user->id);
+
 // Les fils, pour l'affichage. Peu de justifications par mois : une requête
 // chacune reste raisonnable, et évite de charger tous les fils de l'année.
 $fils = [];
@@ -515,7 +524,12 @@ foreach ($recap['days'] as $ymd => $j) {
             //   lecture seule— mois clos : il ne peut PAS écrire. Une fenêtre
             //                 sans issue serait alors un piège et non une
             //                 contrainte — il a le droit de consulter juillet.
-            'bloquant' => ($mois_ouvert && $ja === null) ? 1 : 0,
+            //
+            // Et une quatrième condition depuis le 28/08 : l'obligation peut
+            // avoir été levée pour cet employé. La fenêtre s'ouvre alors comme
+            // avant, avec son bouton Fermer — c'est un rappel, plus une
+            // demande.
+            'bloquant' => ($mois_ouvert && $ja === null && $obligation) ? 1 : 0,
             // Le reste ne vaut que pour un écart encore à expliquer : sur une
             // consultation, annoncer un décompte n'aurait aucun sens.
             'reste' => $nb_a_justifier,
@@ -636,14 +650,25 @@ function meClose() {
 // Échap ne ferme pas non plus. Le navigateur ne le fait pas de lui-même sur
 // cette fenêtre — elle n'est pas un <dialog> — mais l'écrire évite qu'un
 // changement de balisage rouvre la sortie sans qu'on s'en aperçoive.
+// Et quand elle NE bloque PAS, Échap la ferme — comme le bouton.
+//
+// Tant que la fenêtre était toujours bloquante, le fait qu'Échap ne fasse rien
+// ne se voyait pas : c'était le comportement voulu. Depuis que l'obligation
+// peut être levée, une fenêtre fermable qui ignore Échap laisse le salarié
+// appuyer sans comprendre pourquoi rien ne se passe.
 document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && meBloque) { e.preventDefault(); e.stopPropagation(); }
+    if (e.key !== 'Escape') { return; }
+    if (meBloque) { e.preventDefault(); e.stopPropagation(); }
+    else { meClose(); }
 });
 
 document.getElementById('me-form').addEventListener('submit', function (e) {
     if (!document.getElementById('me-texte').value.trim()) {
         e.preventDefault();
-        alert("L'explication est obligatoire.");
+        // « L'explication est obligatoire » aurait cessé d'être vrai le jour
+        // où l'obligation est levée pour cet employé. Ce qui reste vrai dans
+        // les deux cas : on n'enregistre pas une explication vide.
+        alert("Écrivez votre explication avant d'enregistrer.");
     }
 });
 

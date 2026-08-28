@@ -1511,7 +1511,8 @@ class DolipointageEvent
 
         $sql = "SELECT heure_entree_matin, heure_entree_aprem,"
             . " seuil_retard_matin, seuil_retard_aprem,"
-            . " duree_journee, alerte_retard, seuil_hsup"
+            . " duree_journee, alerte_retard, seuil_hsup,"
+            . " justification_obligatoire"
             . " FROM " . MAIN_DB_PREFIX . "dolipointage_user_config"
             . " WHERE fk_user = " . (int) $fk_user
             . " AND entity = " . (int) $conf->entity
@@ -1534,6 +1535,15 @@ class DolipointageEvent
                 'seuil_hsup'         => ($obj->seuil_hsup === null || $obj->seuil_hsup === '')
                     ? null
                     : (int) $obj->seuil_hsup,
+                // NULL est porteur de sens, comme au-dessus : « personne ne
+                // s'est prononcé ». La colonne a été ajoutée sans valeur par
+                // défaut pour que la migration ne se prononce pas à la place
+                // du client. Pas de cast — c'est justificationObligatoire()
+                // qui applique la règle « NULL ou 1 → obligation active ».
+                'justification_obligatoire' =>
+                    ($obj->justification_obligatoire === null || $obj->justification_obligatoire === '')
+                        ? null
+                        : (int) $obj->justification_obligatoire,
             ];
         }
         if ($res) {
@@ -1549,7 +1559,39 @@ class DolipointageEvent
             'duree_journee'      => 480,
             'alerte_retard'      => 1,
             'seuil_hsup'         => null,
+            // Aucune ligne de configuration : personne ne s'est prononcé non
+            // plus. Même valeur, même lecture — un employé sans ligne se
+            // comporte exactement comme un employé dont la colonne est NULL.
+            'justification_obligatoire' => null,
         ];
+    }
+
+    /**
+     * L'obligation d'expliquer un écart s'applique-t-elle à cet employé ?
+     *
+     * Retour client du 28/08/2026, point 4. Quand elle ne s'applique pas, la
+     * fenêtre s'ouvre quand même — le salarié doit voir son écart — mais elle
+     * garde son bouton Fermer.
+     *
+     * LA RÈGLE EST ICI, ET NULLE PART AILLEURS : NULL ou 1 → obligation
+     * active. Trois états en base, deux comportements :
+     *
+     *   NULL — personne ne s'est prononcé. C'est l'état de tous les employés
+     *          au lendemain de la migration, celle-ci n'ayant rien écrit.
+     *      1 — quelqu'un a coché la case.
+     *      0 — quelqu'un l'a décochée. Seul cas où l'obligation tombe.
+     *
+     * Distinguer NULL de 1 ne change rien au comportement d'aujourd'hui ; cela
+     * garde la possibilité de changer un jour la valeur par défaut sans avoir
+     * à deviner qui avait vraiment choisi.
+     *
+     * @param  int  $fk_user  Identifiant de l'employé
+     * @return bool           true si un écart non expliqué doit bloquer
+     */
+    public function justificationObligatoire($fk_user)
+    {
+        $conf_u = $this->getUserConfig($fk_user);
+        return ((int) ($conf_u['justification_obligatoire'] ?? 1)) === 1;
     }
 
     /**
