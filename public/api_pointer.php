@@ -133,29 +133,38 @@ $hors_perimetre = ((int) $b->employee !== 1)
     || ($b->concerne_pointage !== null && (int) $b->concerne_pointage === 0);
 
 if ($hors_perimetre) {
-    // CE N'EST PAS LA TRACE. Ne pas s'y fier.
+    // ── LA TRACE ─────────────────────────────────────────────────────
     //
-    // dol_syslog() n'écrit que si le module « Journaux et traces de Debug » est
-    // actif ET si le niveau passe le seuil configuré. Il est ÉTEINT en
-    // production — et il doit le rester : il journalise tout ce que Dolibarr
-    // émet à ce niveau, le fichier grossit vite, et une trace dont la survie
-    // dépend d'un module de débogage qu'on n'ose pas laisser tourner n'est pas
-    // une trace.
+    // Sur le badge lui-même, et non dans un journal. Devant un « j'ai badgé,
+    // pourtant », on ouvre l'écran Badges NFC — pas un fichier sur le serveur.
     //
-    // Cette ligne ne sert donc qu'à qui active le module le temps d'un
-    // diagnostic. LOG_WARNING (4) passe un seuil réglé à LOG_NOTICE (5) —
-    // Dolibarr écrit ce qui est inférieur ou égal au seuil.
+    // Le journal ne pouvait pas porter cela. dol_syslog() n'écrit que si le
+    // module « Journaux et traces de Debug » est actif ; il est éteint en
+    // production et doit le rester. Et même actif sur gestion-backup, avec un
+    // seuil laissant passer LOG_WARNING, le fichier est resté vide après deux
+    // refus le 29/08 — on ignore encore pourquoi. Une trace dont on découvre
+    // après coup qu'elle n'écrivait rien ne répond à personne.
     //
-    // LA VRAIE TRACE EST À FAIRE : deux colonnes sur dolipointage_badges,
-    // dernière présentation refusée et compteur, affichées sur l'écran Badges
-    // NFC. Là où quelqu'un regarde devant un « j'ai badgé, pourtant », et sans
-    // dépendre d'aucun module. Voir 4.29.
+    // ÉCRASÉE, jamais empilée : deux colonnes qui ne grossissent pas.
+    //
+    // COALESCE et non « + 1 » seul : additionner à NULL rend NULL, et le
+    // compteur resterait vide indéfiniment. Le premier refus doit écrire 1.
+    $db->query("UPDATE " . MAIN_DB_PREFIX . "dolipointage_badges"
+        . " SET refus_perimetre_dt = '" . $db->idate(dol_now()) . "',"
+        . "     refus_perimetre_nb = COALESCE(refus_perimetre_nb, 0) + 1"
+        . " WHERE uid_hex = '" . $db->escape($uid) . "'"
+        . " AND entity = " . (int) $conf->entity);
+
+    // Conservé en appoint, pour qui active le module le temps d'un diagnostic.
+    // Ce n'est PAS la trace, voir ci-dessus.
     dol_syslog('DoliPointage : badge présenté par un compte hors périmètre du pointage'
         . ' — fk_user=' . $fk_user . ' (' . $nom . '), uid=' . $uid
         . '. Aucun pointage enregistré.', LOG_WARNING);
 
-    // On n'écrit RIEN. Ni pointage, ni file d'enrôlement : le badge est connu,
-    // il n'a rien à faire parmi les badges à enrôler.
+    // Aucun POINTAGE n'est créé, et rien n'entre dans la file d'enrôlement :
+    // le badge est connu, il n'a rien à faire parmi les badges à enrôler. La
+    // seule écriture est la trace ci-dessus, sur la ligne du badge — elle ne
+    // produit aucune heure et n'entre dans aucun calcul.
     //
     // Le nom est renvoyé, comme sur un pointage réussi. Il dit à celui qui est
     // devant le lecteur qu'il a bien été reconnu, et que le refus porte sur son
