@@ -133,8 +133,23 @@ $hors_perimetre = ((int) $b->employee !== 1)
     || ($b->concerne_pointage !== null && (int) $b->concerne_pointage === 0);
 
 if ($hors_perimetre) {
-    // La trace. Sans elle, personne ne saurait qu'il s'est présenté, et un
-    // « j'ai badgé » ne pourrait être ni confirmé ni démenti.
+    // CE N'EST PAS LA TRACE. Ne pas s'y fier.
+    //
+    // dol_syslog() n'écrit que si le module « Journaux et traces de Debug » est
+    // actif ET si le niveau passe le seuil configuré. Il est ÉTEINT en
+    // production — et il doit le rester : il journalise tout ce que Dolibarr
+    // émet à ce niveau, le fichier grossit vite, et une trace dont la survie
+    // dépend d'un module de débogage qu'on n'ose pas laisser tourner n'est pas
+    // une trace.
+    //
+    // Cette ligne ne sert donc qu'à qui active le module le temps d'un
+    // diagnostic. LOG_WARNING (4) passe un seuil réglé à LOG_NOTICE (5) —
+    // Dolibarr écrit ce qui est inférieur ou égal au seuil.
+    //
+    // LA VRAIE TRACE EST À FAIRE : deux colonnes sur dolipointage_badges,
+    // dernière présentation refusée et compteur, affichées sur l'écran Badges
+    // NFC. Là où quelqu'un regarde devant un « j'ai badgé, pourtant », et sans
+    // dépendre d'aucun module. Voir 4.29.
     dol_syslog('DoliPointage : badge présenté par un compte hors périmètre du pointage'
         . ' — fk_user=' . $fk_user . ' (' . $nom . '), uid=' . $uid
         . '. Aucun pointage enregistré.', LOG_WARNING);
