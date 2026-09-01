@@ -112,6 +112,53 @@ function dolipointage_ecart_label($minutes, $avec_html = true)
 }
 
 /**
+ * Le même écart, pour une SORTIE — et il ne se dit pas avec les mêmes mots.
+ *
+ * Demande de CM Services du 01/09/2026. La symétrie mécanique aurait été
+ * fausse : réemployer dolipointage_ecart_label() aurait écrit « 18 min de
+ * retard », EN ROUGE, à un salarié resté dix-huit minutes de plus. Rester plus
+ * longtemps n'est pas arriver en retard.
+ *
+ * Le signe change donc de sens, et pas seulement de calcul :
+ *   négatif → parti AVANT la fin prévue
+ *   positif → parti APRÈS
+ *
+ * Aucun rouge, dans aucun des deux cas. Un départ anticipé peut être un
+ * rendez-vous, une fin de chantier, une autorisation ; l'accuser d'une couleur
+ * avant qu'on sache pourquoi ferait de cette colonne un jugement au lieu d'un
+ * constat. C'est au responsable d'en décider, pas à l'affichage.
+ *
+ * @param  int|null $minutes   Retour d'ecartSortie(), ou null
+ * @param  bool     $avec_html Vrai pour l'affichage écran
+ * @return string              Libellé prêt à afficher
+ */
+function dolipointage_ecart_sortie_label($minutes, $avec_html = true)
+{
+    if ($minutes === null) {
+        return $avec_html ? '<span class="opacitymedium">&mdash;</span>' : '';
+    }
+
+    $minutes = (int) $minutes;
+    $abs     = abs($minutes);
+    $val     = ($abs >= 60) ? dolipointage_format_duration($abs) : $abs . ' min';
+
+    if ($minutes < 0) {
+        $txt = $val . ' avant la fin';
+        $col = '#b45309';
+    } elseif ($minutes > 0) {
+        $txt = $val . ' après la fin';
+        $col = '#2c6fa8';
+    } else {
+        $txt = 'à l\'heure';
+        $col = '#1E7A45';
+    }
+
+    return $avec_html
+        ? '<span style="color:' . $col . ';font-size:12px;white-space:nowrap;">' . $txt . '</span>'
+        : $txt;
+}
+
+/**
  * Durée en minutes formatée « 3h 05min ».
  *
  * @param  int    $minutes Minutes

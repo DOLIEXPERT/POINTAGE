@@ -739,6 +739,88 @@ class DolipointageEvent
     }
 
     /**
+     * Heure à laquelle la journée devait finir, pour cette section.
+     *
+     * Miroir de heureAttendue(), à deux différences près.
+     *
+     * LA SECTION MATIN vise la fin de SON créneau : une sortie de la pause
+     * déjeuner se compare à midi, pas au soir.
+     *
+     * TOUTE AUTRE SECTION vise le DERNIER créneau du jour. Une sortie
+     * s'apprécie à l'heure où la journée devait finir — et sur une journée à
+     * deux créneaux badgée en UNIQUE, comparer au premier créneau ferait
+     * apparaître trois heures de dépassement à qui est simplement resté
+     * l'après-midi.
+     *
+     * Même règle qu'à l'entrée en l'absence de planning : on rend null. On ne
+     * juge pas une sortie contre un horaire que personne n'a convenu (SEC-20).
+     *
+     * @param  int    $fk_user  ID utilisateur
+     * @param  string $section  'UNIQUE', 'MATIN' ou 'APREM'
+     * @param  string $date     Date 'Y-m-d'
+     * @return string|null      'HH:MM', ou null si rien n'était prévu
+     */
+    private function heureFinAttendue($fk_user, $section, $date)
+    {
+        $planning = $this->getPlanningJour($fk_user, $date);
+
+        if ($planning['source'] !== 'planning' || empty($planning['creneaux'])) {
+            return null;
+        }
+
+        $index = ($section === 'MATIN' && isset($planning['creneaux'][1]))
+            ? 0
+            : count($planning['creneaux']) - 1;
+
+        return isset($planning['creneaux'][$index]['fin'])
+            ? $planning['creneaux'][$index]['fin']
+            : null;
+    }
+
+    /**
+     * Écart entre l'heure d'une SORTIE et la fin prévue au planning.
+     *
+     * Demande de CM Services du 01/09/2026 : la colonne Écart de la liste des
+     * pointages ne montrait rien sur les sorties.
+     *
+     * CE N'EST PAS LE DÉPASSEMENT DU RÉCAPITULATIF, et les deux chiffres
+     * peuvent diverger complètement. Le récapitulatif compare le travaillé au
+     * théorique SUR LA JOURNÉE ; celui-ci compare une heure de sortie à une
+     * heure de fin. Qui arrive vingt minutes en retard et repart vingt minutes
+     * après la fin a un écart de journée nul et une sortie à +20.
+     *
+     * Le signe se lit à l'envers de l'entrée : positif = parti APRÈS la fin,
+     * c'est-à-dire resté plus longtemps. C'est pourquoi l'affichage n'emploie
+     * ni « retard » ni rouge — voir dolipointage_ecart_sortie_label().
+     *
+     * @param  int    $fk_user      ID utilisateur
+     * @param  string $section      'UNIQUE', 'MATIN' ou 'APREM'
+     * @param  int    $ts_pointage  Timestamp du pointage
+     * @return int|null             Minutes : négatif = parti avant la fin,
+     *                              positif = après, 0 = à l'heure. null si
+     *                              rien n'était prévu.
+     */
+    public function ecartSortie($fk_user, $section, $ts_pointage)
+    {
+        if (empty($ts_pointage)) {
+            return null;
+        }
+
+        $date = dol_print_date($ts_pointage, '%Y-%m-%d');
+        $fin  = $this->heureFinAttendue($fk_user, $section, $date);
+        if ($fin === null) {
+            return null;
+        }
+
+        $ts_fin = strtotime($date . ' ' . $fin);
+        if (!$ts_fin) {
+            return null;
+        }
+
+        return (int) round(($ts_pointage - $ts_fin) / 60);
+    }
+
+    /**
      * Vérifie si un pointage ENTRÉE est en retard et envoie une alerte si besoin.
      * Compare l'heure réelle au créneau du planning de l'employé pour ce jour.
      *

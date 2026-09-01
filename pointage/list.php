@@ -370,12 +370,25 @@ print '</td>';
         }
         print '</td>';
 
-        // Écart à l'heure attendue — sur les entrées seulement : c'est le
-        // moment d'arrivée qui se compare à un horaire. Une sortie s'apprécie
-        // sur la durée travaillée, pas sur une heure de fin théorique.
+        // Écart à l'horaire prévu, aux DEUX bouts de la journée.
+        //
+        // Les sorties en étaient exclues jusqu'au 01/09/2026 : « une sortie
+        // s'apprécie sur la durée travaillée, pas sur une heure de fin
+        // théorique ». C'était vrai du CALCUL des heures — qui n'a pas changé —
+        // mais pas de la lecture : un salarié parti avant la fin de son créneau
+        // ne le voyait nulle part, et son responsable non plus. Demande de
+        // CM Services, premier jour d'usage réel.
+        //
+        // Deux libellés distincts, et non le même appliqué deux fois : sur une
+        // sortie, « 18 min de retard » en rouge dirait le contraire de ce qui
+        // s'est passé. Voir dolipointage_ecart_sortie_label().
         print '<td class="center">';
-        if ($ev->type_pointage === 'IN' && !$ev->deleted) {
+        if ($ev->deleted) {
+            print '<span class="opacitymedium">&mdash;</span>';
+        } elseif ($ev->type_pointage === 'IN') {
             print dolipointage_ecart_label($calculateur->ecartEntree($ev->fk_user, $ev->section, $ts));
+        } elseif ($ev->type_pointage === 'OUT') {
+            print dolipointage_ecart_sortie_label($calculateur->ecartSortie($ev->fk_user, $ev->section, $ts));
         } else {
             print '<span class="opacitymedium">&mdash;</span>';
         }
