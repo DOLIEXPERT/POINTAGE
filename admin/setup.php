@@ -134,10 +134,19 @@ if (($action === 'justif_globale_on' || $action === 'justif_globale_off')
         while ($o = $db->fetch_object($res_m)) { $manquants[] = (int) $o->rowid; }
         $db->free($res_m);
 
+        // Les seuils sont nommés, comme dans les deux autres écritures de cette
+        // table. Sans eux, MySQL applique le défaut de colonne — 10 — quand le
+        // moteur applique DOLIPOINTAGE_RETARD_DEFAUT à qui n'a pas de ligne :
+        // cocher l'obligation pour tous aurait fait tomber la tolérance de tout
+        // l'atelier, sans rapport avec ce qu'on demandait. Constat 4.24.
+        $seuil_defaut = getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10);
+
         foreach ($manquants as $uid_m) {
             $sql_i = "INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_user_config"
-                . " (entity, fk_user, date_creation, fk_user_maj)"
-                . " VALUES (" . $ent . ", " . $uid_m . ", '" . $db->idate(dol_now()) . "', " . (int) $user->id . ")";
+                . " (entity, fk_user, seuil_retard_matin, seuil_retard_aprem,"
+                . "  date_creation, fk_user_maj)"
+                . " VALUES (" . $ent . ", " . $uid_m . ", " . $seuil_defaut . ", " . $seuil_defaut . ","
+                . " '" . $db->idate(dol_now()) . "', " . (int) $user->id . ")";
             if (!$db->query($sql_i)) { $erreur = $db->lasterror(); break; }
         }
     }

@@ -715,9 +715,30 @@ function dolipointage_user_config_set_perimetre($db, $fk_user, $concerne, $fk_us
             . " AND entity = " . (int) $entity);
     }
 
+    // LES SEUILS SONT ÉCRITS EXPLICITEMENT, et c'est le point de cette ligne.
+    //
+    // Sans eux, MySQL applique la valeur par défaut des colonnes — 10 — alors
+    // que le moteur applique DOLIPOINTAGE_RETARD_DEFAUT à qui n'a pas de ligne.
+    // Ces deux valeurs n'ont aucune raison d'être égales : elle vaut 15 chez
+    // CM Services.
+    //
+    // Conséquence relevée le 01/09/2026 en production : créer un planning
+    // appelle cette fonction, donc crée la ligne, donc faisait tomber la
+    // tolérance de l'employé de 15 à 10 minutes sans que personne ne l'ait
+    // demandé. Trois employés sur quatre y sont passés le premier jour, et
+    // deux salariés arrivant à la même minute n'étaient plus jugés pareil —
+    // sur un document qui accompagne la paie.
+    //
+    // Troisième occurrence du constat 4.24, par une troisième porte. Toute
+    // nouvelle écriture dans cette table doit nommer ces deux colonnes.
+    $seuil = getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10);
+
     return (bool) $db->query("INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_user_config"
-        . " (entity, fk_user, concerne_pointage, date_creation, fk_user_maj)"
+        . " (entity, fk_user, concerne_pointage,"
+        . "  seuil_retard_matin, seuil_retard_aprem,"
+        . "  date_creation, fk_user_maj)"
         . " VALUES (" . (int) $entity . ", " . $fk_user . ", " . $concerne . ","
+        . " " . $seuil . ", " . $seuil . ","
         . " '" . $db->idate(dol_now()) . "', " . (int) $fk_user_maj . ")");
 }
 

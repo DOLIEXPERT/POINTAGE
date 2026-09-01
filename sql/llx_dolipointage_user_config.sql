@@ -39,6 +39,24 @@ CREATE TABLE IF NOT EXISTS llx_dolipointage_user_config (
     -- ── OBSOLÈTE — supprimé en phase B, ne plus alimenter ────────────
     heure_entree_matin  TIME         NULL DEFAULT '08:00:00',           -- OBSOLÈTE → planning.heure_debut du 1er créneau
     heure_entree_aprem  TIME         NULL DEFAULT '13:30:00',           -- OBSOLÈTE → planning.heure_debut du 2e créneau
+    -- ⚠ TOUTE ÉCRITURE DANS CETTE TABLE DOIT NOMMER CES DEUX COLONNES.
+    --
+    -- Leur défaut de colonne est 10. Le moteur, lui, applique
+    -- DOLIPOINTAGE_RETARD_DEFAUT à un employé qui n'a PAS de ligne — 15 chez
+    -- CM Services. Les deux valeurs n'ont aucune raison d'être égales.
+    --
+    -- Un INSERT qui les omet fait donc tomber la tolérance de l'employé sans
+    -- que personne ne l'ait demandé, et deux salariés arrivant à la même minute
+    -- cessent d'être jugés pareil — sur un document qui accompagne la paie.
+    --
+    -- C'est arrivé trois fois : l'écran Paramètres employés (corrigé le 28/08),
+    -- deux lignes du 26/08 restées à 10 (constat 4.24), et la création d'un
+    -- planning, qui a fait basculer trois employés sur quatre le 01/09, premier
+    -- jour d'usage réel.
+    --
+    -- Ces colonnes sont marquées OBSOLÈTE depuis la phase A, mais ce sont
+    -- toujours ELLES que checkRetard() et getJourneeCalcul() lisent. Tant que
+    -- c'est le cas, l'avertissement tient.
     seuil_retard_matin  SMALLINT     NOT NULL DEFAULT 10,               -- OBSOLÈTE → seuil_retard
     seuil_retard_aprem  SMALLINT     NOT NULL DEFAULT 10,               -- OBSOLÈTE → seuil_retard
     duree_journee       SMALLINT     NOT NULL DEFAULT 480,              -- OBSOLÈTE → somme des créneaux du jour
