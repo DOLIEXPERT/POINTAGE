@@ -63,8 +63,30 @@ if ($resql) {
 
 // ─────────────────────────────────────────────────────────────────────
 // ENREGISTREMENT
-// Les deux scénarios sont postés ensemble : on remplace intégralement le
-// planning de l'employé, dans une transaction.
+//
+// Les deux scénarios sont postés ensemble : ils forment UNE VERSION, c'est-
+// à-dire les horaires de cet employé tels que décidés à une date.
+//
+// ⚠ UNE VERSION ENREGISTRÉE PAR CET ÉCRAN PORTE DONC TOUJOURS LES DEUX
+// RÉGIMES — normal et conditions anormales. Seule une insertion faite à la
+// main en base peut n'en porter qu'un.
+//
+// La conséquence se voit au comptage : une version créée ici compte autant
+// de lignes que la grille en contient au total, pas seulement celles du
+// régime qu'on croyait modifier. Relevé le 02/09 à la recette, en annonçant
+// dix lignes à supprimer là où il y en avait dix-neuf.
+//
+// DEUX GESTES, ET ILS NE SE VALENT PAS — constat 5.0 :
+//
+//   « nouvelle »  les horaires changent à partir d'une date. L'ancienne
+//                 version reste vraie pour sa période, et le passé ne
+//                 bouge pas. C'est le cas normal.
+//   « corriger »  la version en cours était fausse à sa saisie. On la
+//                 réécrit — donc on réécrit la période qu'elle couvre,
+//                 ce qui n'est permis que dans un mois ouvert.
+//
+// Avant le versionnement, « modifier » faisait les deux à la fois sans
+// que rien ne les distingue : c'était le défaut.
 // ─────────────────────────────────────────────────────────────────────
 if ($action === 'save' && $fk_user_target > 0) {
     if (!isset($list_users[$fk_user_target])) {
@@ -72,6 +94,71 @@ if ($action === 'save' && $fk_user_target > 0) {
     } else {
         $error = 0;
         $rows  = [];
+
+        // ── La version visée ─────────────────────────────────────────
+        $version_mode    = (GETPOST('version_mode', 'aZ09') === 'corriger') ? 'corriger' : 'nouvelle';
+        $version_courante = dolipointage_planning_version_a_la_date(
+            $db, $fk_user_target, dol_print_date(dol_now(), '%Y-%m-%d')
+        );
+
+        if ($version_mode === 'corriger') {
+            // On réécrit LA VERSION QUI ÉTAIT À L'ÉCRAN, et non « celle en
+            // vigueur ». Les deux coïncident le plus souvent, mais pas quand
+            // on modifie des horaires programmés pour plus tard : viser la
+            // version en vigueur écraserait alors ceux d'aujourd'hui, en
+            // enregistrant des horaires qu'on croyait futurs.
+            $version_cible = trim((string) GETPOST('version_editee', 'alphanohtml'));
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $version_cible)) {
+                $version_cible = $version_courante;
+            }
+            if ($version_cible === null) {
+                $error++;
+                setEventMessages('Aucun horaire à corriger : cet employé n\'en a pas encore.', null, 'errors');
+            }
+        } else {
+            $version_cible = trim((string) GETPOST('version_date', 'alphanohtml'));
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $version_cible)
+                || !dol_stringtotime($version_cible)) {
+                $error++;
+                setEventMessages('Date de prise d\'effet invalide.', null, 'errors');
+            }
+        }
+
+        // ── Le mois clos, et la dérogation ───────────────────────────
+        //
+        // Même règle que pour la suppression d'un pointage et l'écriture
+        // d'une justification : mois en cours ouvert, cinq jours de grâce,
+        // mois passés fermés. Une seule règle, trois usages.
+        //
+        // Écrire dans un mois clos change des heures déjà arrêtées — d'où
+        // la dérogation, réservée à l'administrateur, avertie et tracée.
+        $deroge = (GETPOST('deroger', 'int') === 1)
+            && $user->hasRight('dolipointage', 'administrer');
+
+        if (!$error && !dolipointage_mois_ouvert($version_cible) && !$deroge) {
+            $error++;
+            setEventMessages(
+                ($version_mode === 'corriger')
+                    ? 'Les horaires en vigueur ont pris effet le '
+                        . dol_print_date(dol_stringtotime($version_cible), 'day')
+                        . ', dans un mois désormais clos. Les corriger changerait des heures'
+                        . ' déjà arrêtées. Créez plutôt une nouvelle version à partir d\'une'
+                        . ' date du mois en cours.'
+                    : 'Cette date appartient à un mois clos. Un horaire ne peut pas prendre'
+                        . ' effet rétroactivement sur des heures déjà arrêtées.',
+                null, 'errors'
+            );
+        }
+
+        // Une version ne peut pas naître avant la précédente : ce serait
+        // réécrire l'ordre du temps, et la lecture prend la plus récente
+        // qui précède le jour — une version antérieure serait ignorée.
+        if (!$error && $version_mode === 'nouvelle' && $version_courante !== null
+            && $version_cible < $version_courante) {
+            $error++;
+            setEventMessages('Cette date précède les horaires en vigueur, qui ont pris effet le '
+                . dol_print_date(dol_stringtotime($version_courante), 'day') . '.', null, 'errors');
+        }
 
         foreach (array_keys($SCENARIOS) as $sc) {
             for ($j = 1; $j <= 7; $j++) {
@@ -128,20 +215,37 @@ if ($action === 'save' && $fk_user_target > 0) {
 
             $db->begin();
 
+            // ⚠ LA LIGNE LA PLUS DANGEREUSE DE CET ÉCRAN.
+            //
+            // Sans « AND date_debut », ce DELETE efface TOUT L'HISTORIQUE de
+            // l'employé à chaque enregistrement — toutes ses versions, y
+            // compris celles qui décrivent des mois déjà payés. Le
+            // versionnement serait alors pire que le défaut qu'il corrige :
+            // il donnerait l'apparence d'un passé conservé, et l'effacerait
+            // au premier clic sur Enregistrer.
+            //
+            // Et ça ne se verrait qu'après coup, sur un récapitulatif
+            // régénéré des semaines plus tard.
+            //
+            // La restriction porte sur LA SEULE VERSION VISÉE : celle qu'on
+            // corrige, ou celle qu'on crée — auquel cas le DELETE ne trouve
+            // rien, ce qui est correct et voulu (il rend la réécriture
+            // idempotente si l'enregistrement est rejoué).
             $ok = (bool) $db->query("DELETE FROM " . MAIN_DB_PREFIX . "dolipointage_planning"
                 . " WHERE fk_user = " . (int) $fk_user_target
-                . " AND entity = " . (int) $conf->entity);
+                . " AND entity = " . (int) $conf->entity
+                . " AND date_debut = '" . $db->escape($version_cible) . "'");
 
             foreach ($rows as $r) {
                 if (!$ok) { break; }
                 $ok = (bool) $db->query("INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_planning"
                     . " (entity, fk_user, scenario, jour_semaine, ordre,"
-                    . "  heure_debut, heure_fin, date_creation, fk_user_maj)"
+                    . "  heure_debut, heure_fin, date_debut, date_creation, fk_user_maj)"
                     . " VALUES ("
                     . (int) $conf->entity . ", " . (int) $fk_user_target . ","
                     . " '" . $db->escape($r['scenario']) . "', " . (int) $r['jour'] . ", " . (int) $r['ordre'] . ","
                     . " '" . $db->escape($r['debut']) . ":00', '" . $db->escape($r['fin']) . ":00',"
-                    . " '" . $now_sql . "', " . (int) $user->id . ")");
+                    . " '" . $db->escape($version_cible) . "', '" . $now_sql . "', " . (int) $user->id . ")");
             }
 
             // Case « concerné par le pointage » — helper partagé avec la liste
@@ -306,8 +410,39 @@ CSS;
 // ─────────────────────────────────────────────────────────────────────
 if ($fk_user_target > 0 && isset($list_users[$fk_user_target])) {
 
-    $emp      = $list_users[$fk_user_target];
-    $planning = dolipointage_planning_fetch($db, $fk_user_target);
+    $emp = $list_users[$fk_user_target];
+
+    // ── Les versions d'horaires de cet employé — constat 5.0 ─────────
+    //
+    // On affiche celle en vigueur aujourd'hui, ou celle que l'on demande à
+    // consulter. Les précédentes sont lisibles et NON MODIFIABLES : leurs
+    // horaires décrivent des mois déjà arrêtés.
+    $versions   = dolipointage_planning_versions($db, $fk_user_target);
+    $v_courante = dolipointage_planning_version_a_la_date(
+        $db, $fk_user_target, dol_print_date(dol_now(), '%Y-%m-%d')
+    );
+    $v_demandee = trim((string) GETPOST('voir_version', 'alphanohtml'));
+    $v_affichee = (in_array($v_demandee, $versions, true)) ? $v_demandee : $v_courante;
+
+    // LA LECTURE SEULE PORTE SUR LE PASSÉ, ET NON SUR « CE QUI N'EST PAS EN
+    // VIGUEUR ».
+    //
+    // Une version À VENIR n'a encore servi à calculer aucune journée : rien
+    // ne justifie de l'interdire. La verrouiller créait au contraire un piège
+    // relevé à la recette du 02/09 — un changement programmé pour le mois
+    // prochain, saisi de travers, devenait invisible ET immodifiable. Il
+    // fallait le réécrire en aveugle, sans voir ce qu'on corrigeait.
+    //
+    // Trois états, donc, et un seul verrouillé :
+    //   antérieure  ses heures sont arrêtées          → lecture seule
+    //   en vigueur  modifiable, sous la règle du mois ouvert
+    //   à venir     librement modifiable
+    $v_future      = ($v_affichee !== null)
+        && ($v_courante === null || $v_affichee > $v_courante);
+    $lecture_seule = ($v_affichee !== null) && ($v_courante !== null)
+        && ($v_affichee < $v_courante);
+
+    $planning = dolipointage_planning_fetch($db, $fk_user_target, null, $v_affichee);
 
     print '<div class="dp-pl-bar">';
     print '<a href="' . dol_escape_htmltag($_SERVER['PHP_SELF']) . '" class="butAction"'
@@ -321,6 +456,59 @@ if ($fk_user_target > 0 && isset($list_users[$fk_user_target])) {
     print '<input type="hidden" name="token" value="' . newToken() . '">';
     print '<input type="hidden" name="action" value="save">';
     print '<input type="hidden" name="fk_user" value="' . (int) $fk_user_target . '">';
+    // La version RÉELLEMENT à l'écran, et non « celle en vigueur » : c'est
+    // elle que « corriger » doit réécrire, sans quoi modifier des horaires
+    // programmés écraserait ceux d'aujourd'hui.
+    print '<input type="hidden" name="version_editee" value="'
+        . dol_escape_htmltag((string) $v_affichee) . '">';
+
+    // ── Bandeau des versions ─────────────────────────────────────────
+    print '<div style="border:1px solid #e5e7eb;border-left:3px solid '
+        . ($lecture_seule ? '#b45309' : '#2E6E7A') . ';border-radius:8px;'
+        . 'padding:13px 17px;margin-bottom:16px;background:'
+        . ($lecture_seule ? '#fffbeb' : '#fff') . '">';
+
+    if ($v_affichee === null) {
+        print '<b>Aucun horaire saisi.</b> <span class="opacitymedium">Les journées de cet'
+            . ' employé sont calculées sur un forfait par défaut tant qu\'aucun horaire'
+            . ' n\'est enregistré.</span>';
+    } elseif ($lecture_seule) {
+        print '<b style="color:#92400e">Version du '
+            . dol_print_date(dol_stringtotime($v_affichee), 'day') . ' — consultation seule</b>';
+        print '<div style="font-size:13px;color:#666;margin-top:4px">Ces horaires décrivent une'
+            . ' période écoulée et ne se modifient pas : les heures qu\'ils ont servi à calculer'
+            . ' sont arrêtées.</div>';
+    } elseif ($v_future) {
+        print '<b>Horaires programmés pour le '
+            . dol_print_date(dol_stringtotime($v_affichee), 'day') . '</b>';
+        print '<div style="font-size:13px;color:#666;margin-top:4px">Pas encore en vigueur : ils'
+            . ' n\'ont servi à calculer aucune journée, et se modifient librement.'
+            . ($v_courante !== null
+                ? ' D\'ici là, ce sont les horaires du '
+                    . dol_print_date(dol_stringtotime($v_courante), 'day') . ' qui s\'appliquent.'
+                : '')
+            . '</div>';
+    } else {
+        print '<b>Horaires en vigueur depuis le '
+            . dol_print_date(dol_stringtotime($v_affichee), 'day') . '</b>';
+    }
+
+    if (count($versions) > 1) {
+        print '<div style="margin-top:9px;font-size:13px">';
+        print '<span class="opacitymedium">Versions : </span>';
+        foreach ($versions as $v) {
+            $futur = ($v_courante === null || $v > $v_courante);
+            $lib   = dol_print_date(dol_stringtotime($v), 'day') . ($futur ? ' →' : '');
+            $titre = $futur ? ' title="Programmés, pas encore en vigueur"' : '';
+            print ($v === $v_affichee)
+                ? '<b style="margin-right:10px"' . $titre . '>' . $lib . '</b>'
+                : '<a href="' . dol_escape_htmltag($_SERVER['PHP_SELF']) . '?fk_user=' . (int) $fk_user_target
+                    . '&voir_version=' . urlencode($v) . '" style="margin-right:10px"' . $titre . '>'
+                    . $lib . '</a>';
+        }
+        print '</div>';
+    }
+    print '</div>';
 
     // ── Case « concerné par le pointage » (demande 2) ────────────────
     print '<table class="noborder centpercent" style="margin-bottom:18px;">';
@@ -386,10 +574,78 @@ if ($fk_user_target > 0 && isset($list_users[$fk_user_target])) {
     print '<div class="dp-pl-hint">Un jour sans créneau est un jour de repos — laissez les champs vides,'
         . ' ou utilisez la croix en fin de ligne. Les créneaux ne peuvent pas franchir minuit.</div>';
 
-    print '<div class="center">';
-    print '<input type="submit" class="button button-save" value="Enregistrer le planning">';
-    print ' &nbsp; ';
-    print '<a href="' . dol_escape_htmltag($_SERVER['PHP_SELF']) . '" class="button button-cancel">Annuler</a>';
+    print '<div class="center" style="margin-top:6px">';
+
+    if ($lecture_seule) {
+        // Une version écoulée ne se modifie pas. Le bouton n'est pas masqué
+        // mais absent : un bouton grisé laisse croire qu'un réglage le
+        // rendrait cliquable.
+        print '<div style="font-size:13px;color:#92400e;margin-bottom:10px">'
+            . 'Cette version est en consultation. Pour changer les horaires, revenez à celle en'
+            . ' vigueur et enregistrez à partir d\'une date.</div>';
+        print '<a href="' . dol_escape_htmltag($_SERVER['PHP_SELF']) . '?fk_user=' . (int) $fk_user_target
+            . '" class="button">Revenir aux horaires en vigueur</a>';
+    } else {
+        // ── Les deux gestes, nommés ──────────────────────────────────
+        //
+        // Par défaut, une NOUVELLE VERSION à partir de demain : c'est le
+        // cas normal, et celui qui ne détruit rien. La correction sur
+        // place est offerte à part, parce qu'elle réécrit une période
+        // déjà calculée.
+        $demain = dol_print_date(dol_time_plus_duree(dol_now(), 1, 'd'), '%Y-%m-%d');
+
+        print '<div style="display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap;'
+            . 'justify-content:center;margin-bottom:14px">';
+        print '<span style="font-size:13px">Nouveaux horaires à partir du</span>';
+        print '<input type="date" name="version_date" value="' . dol_escape_htmltag($demain) . '"'
+            . ' class="flat" style="height:32px">';
+        print '<button type="submit" name="version_mode" value="nouvelle" class="button button-save">'
+            . 'Enregistrer à partir de cette date</button>';
+        print '</div>';
+
+        if ($v_affichee !== null) {
+            print '<div style="font-size:13px;color:#666;margin-bottom:10px">'
+                . 'Les horaires actuels resteront ceux des journées antérieures : leurs heures'
+                . ' sont déjà calculées et ne changeront pas.</div>';
+
+            $corrigeable = dolipointage_mois_ouvert($v_affichee);
+            print '<div style="border-top:1px dashed #e5e7eb;padding-top:12px;margin-top:4px">';
+            if ($v_future) {
+                // Rien n'a encore été calculé avec ces horaires : la
+                // modification ne réécrit aucune heure et ne demande donc
+                // aucun avertissement.
+                print '<button type="submit" name="version_mode" value="corriger" class="button button-save">'
+                    . 'Modifier ces horaires programmés</button>';
+                print ' <span class="opacitymedium" style="font-size:12px">'
+                    . 'ils ne prendront effet qu\'à leur date</span>';
+            } elseif ($corrigeable) {
+                print '<button type="submit" name="version_mode" value="corriger" class="button"'
+                    . ' onclick="return confirm(\'Corriger les horaires en vigueur réécrit les'
+                    . ' journées déjà calculées depuis leur prise d\\\'effet. À n\\\'utiliser que si'
+                    . ' ces horaires étaient faux à leur saisie.\');">'
+                    . 'Corriger la version en vigueur</button>';
+                print ' <span class="opacitymedium" style="font-size:12px">'
+                    . 'si ces horaires étaient faux à leur saisie</span>';
+            } else {
+                print '<span class="opacitymedium" style="font-size:12px">'
+                    . 'Les horaires en vigueur ont pris effet le '
+                    . dol_print_date(dol_stringtotime($v_affichee), 'day')
+                    . ', dans un mois clos : ils ne peuvent plus être corrigés sur place.';
+                if ($user->hasRight('dolipointage', 'administrer')) {
+                    print '<br><label style="color:#b91c1c"><input type="checkbox" name="deroger" value="1">'
+                        . ' Forcer la correction — les heures de la période changeront.</label>';
+                    print ' <button type="submit" name="version_mode" value="corriger" class="button"'
+                        . ' style="font-size:12px;padding:3px 10px">Corriger quand même</button>';
+                }
+                print '</span>';
+            }
+            print '</div>';
+        }
+
+        print '<div style="margin-top:14px">';
+        print '<a href="' . dol_escape_htmltag($_SERVER['PHP_SELF']) . '" class="button button-cancel">Annuler</a>';
+        print '</div>';
+    }
     print '</div>';
     print '</form>';
 

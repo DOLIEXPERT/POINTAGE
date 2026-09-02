@@ -101,6 +101,9 @@ class DolipointageEvent
     /** @var array Cache des semaines types : [fk_user|scenario] => [jour => créneaux] */
     private $cache_planning = [];
 
+    /** Dates de début des versions d'horaires, par employé — constat 5.0. */
+    private $cache_versions = [];
+
     /** @var array Cache du planning résolu : [fk_user|date] => planning du jour */
     private $cache_planning_jour = [];
 
@@ -574,8 +577,16 @@ class DolipointageEvent
             ];
         }
 
-        // Jour de repos, mais l'employé badge quand même.
-        return $this->getCadenceHabituelle($fk_user, $planning['scenario']);
+        // Jour de repos, mais l'employé badge quand même. La forme habituelle
+        // de sa semaine se lit dans LA VERSION de ce jour-là, pas dans la
+        // dernière saisie — sinon un employé passé de deux services à un seul
+        // verrait ses badgeages d'un dimanche de mai jugés sur ses horaires
+        // d'aujourd'hui.
+        return $this->getCadenceHabituelle(
+            $fk_user,
+            $planning['scenario'],
+            $this->versionApplicable($fk_user, $date)
+        );
     }
 
     /**
@@ -607,13 +618,14 @@ class DolipointageEvent
      * ses heures, elles, restent justes, getJourneeCalcul() sommant les
      * sessions réellement enregistrées quelle que soit leur section.
      *
-     * @param  int    $fk_user  ID utilisateur
-     * @param  string $scenario Scénario applicable ('NORMAL' | 'DEGRADE')
-     * @return array            Même structure que getCadenceJour()
+     * @param  int         $fk_user  ID utilisateur
+     * @param  string      $scenario Scénario applicable ('NORMAL' | 'DEGRADE')
+     * @param  string|null $version  Version d'horaires du jour concerné
+     * @return array                 Même structure que getCadenceJour()
      */
-    private function getCadenceHabituelle($fk_user, $scenario)
+    private function getCadenceHabituelle($fk_user, $scenario, $version = null)
     {
-        $sem    = $this->getPlanningSemaine($fk_user, $scenario);
+        $sem    = $this->getPlanningSemaine($fk_user, $scenario, $version);
         $freq   = [1 => 0, 2 => 0];
         $debuts = [];
 
@@ -1212,21 +1224,106 @@ class DolipointageEvent
     // ─────────────────────────────────────────────────────────────────
 
     /**
-     * Semaine type d'un employé pour un scénario, avec cache.
+     * Les dates de début des versions d'horaires d'un employé, triées.
+     *
+     * Une VERSION est l'ensemble des lignes partageant une date_debut. Elle
+     * vaut jusqu'à ce qu'une suivante commence — constat 5.0.
+     *
+     * UNE SEULE REQUÊTE PAR EMPLOYÉ, et non une par jour. Un récapitulatif
+     * mensuel demande le planning trente et une fois ; chercher la version
+     * applicable en base à chaque appel rendrait le versionnement plus cher
+     * que ce qu'il corrige. La liste est courte — quelques dates par employé
+     * et par an — et le choix se fait ensuite en mémoire.
+     *
+     * @param  int $fk_user Employé
+     * @return array        Dates 'Y-m-d', de la plus ancienne à la plus récente
+     */
+    private function getVersionsPlanning($fk_user)
+    {
+        global $conf;
+
+        $cle = (int) $fk_user;
+        if (isset($this->cache_versions[$cle])) {
+            return $this->cache_versions[$cle];
+        }
+
+        $versions = [];
+        $res = $this->db->query("SELECT DISTINCT date_debut"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_planning"
+            . " WHERE fk_user = " . (int) $fk_user
+            . " AND entity = " . (int) $conf->entity
+            . " ORDER BY date_debut ASC");
+        if ($res) {
+            while ($o = $this->db->fetch_object($res)) {
+                $versions[] = substr($o->date_debut, 0, 10);
+            }
+            $this->db->free($res);
+        }
+
+        return $this->cache_versions[$cle] = $versions;
+    }
+
+    /**
+     * La version d'horaires en vigueur un jour donné.
+     *
+     * La plus grande date de début inférieure ou égale à ce jour.
+     *
+     * RETOURNE NULL AVANT LA PREMIÈRE VERSION, et c'est voulu : le module
+     * n'avait alors pas d'horaire pour cet employé, et le moteur retombe sur
+     * le forfait — exactement ce qu'il faisait à l'époque. Inventer une
+     * version rétroactive reviendrait à réécrire le passé, ce que ce
+     * mécanisme existe pour empêcher.
+     *
+     * @param  int    $fk_user Employé
+     * @param  string $date    'Y-m-d'
+     * @return string|null     Date de début de la version, ou null
+     */
+    private function versionApplicable($fk_user, $date)
+    {
+        $jour     = substr((string) $date, 0, 10);
+        $trouvee  = null;
+
+        foreach ($this->getVersionsPlanning($fk_user) as $debut) {
+            if ($debut <= $jour) {
+                $trouvee = $debut;   // la liste est triée : la dernière retenue est la bonne
+                continue;
+            }
+            break;
+        }
+
+        return $trouvee;
+    }
+
+    /**
+     * Semaine type d'un employé pour un scénario ET UNE VERSION, avec cache.
      *
      * getRecapMensuel() appelle getPlanningJour() jusqu'à 31 fois par employé :
      * sans ce cache, un seul récapitulatif déclencherait des dizaines de
      * requêtes identiques.
      *
-     * @param  int    $fk_user  Employé
-     * @param  string $scenario 'NORMAL' ou 'DEGRADE'
-     * @return array            [jour_semaine => [['debut'=>'HH:MM','fin'=>'HH:MM'], …]]
+     * ⚠ LA VERSION FAIT PARTIE DE LA CLÉ DE CACHE, et c'est le piège de ce
+     * lot. Avant le constat 5.0 la clé était (employé, scénario) : conservée
+     * telle quelle, le premier jour calculé aurait figé l'horaire de tous les
+     * suivants, et le défaut ne se serait vu qu'au premier récapitulatif à
+     * cheval sur deux versions — c'est-à-dire à une fin de mois, sur un
+     * document de paie.
+     *
+     * @param  int         $fk_user  Employé
+     * @param  string      $scenario 'NORMAL' ou 'DEGRADE'
+     * @param  string|null $version  Date de début de la version, ou null
+     * @return array                 [jour_semaine => [['debut'=>…,'fin'=>…], …]]
      */
-    private function getPlanningSemaine($fk_user, $scenario)
+    private function getPlanningSemaine($fk_user, $scenario, $version = null)
     {
         global $conf;
 
-        $cle = (int) $fk_user . '|' . $scenario;
+        // Avant la première version, il n'y a pas d'horaire : le repli du
+        // demandeur s'en chargera.
+        if ($version === null) {
+            return [];
+        }
+
+        $cle = (int) $fk_user . '|' . $scenario . '|' . $version;
         if (isset($this->cache_planning[$cle])) {
             return $this->cache_planning[$cle];
         }
@@ -1237,6 +1334,7 @@ class DolipointageEvent
             . " WHERE fk_user = " . (int) $fk_user
             . " AND entity = " . (int) $conf->entity
             . " AND scenario = '" . $this->db->escape($scenario) . "'"
+            . " AND date_debut = '" . $this->db->escape($version) . "'"
             . " ORDER BY jour_semaine ASC, ordre ASC";
 
         $res = $this->db->query($sql);
@@ -1281,13 +1379,19 @@ class DolipointageEvent
             ? dolipointage_scenario_actif($this->db, $fk_user, $date)
             : 'NORMAL';
 
-        $sem     = $this->getPlanningSemaine($fk_user, $scenario);
+        // La version d'horaires en vigueur CE JOUR-LÀ, et non la dernière
+        // saisie. C'est tout l'objet du constat 5.0 : corriger un horaire pour
+        // l'avenir ne doit plus remplacer des calculs justes par des faux.
+        $version = $this->versionApplicable($fk_user, $date);
+
+        $sem     = $this->getPlanningSemaine($fk_user, $scenario, $version);
         $replie  = false;
 
         // Un employé sans planning « conditions anormales » conserve ses
-        // horaires normaux pendant une bascule.
+        // horaires normaux pendant une bascule — dans LA MÊME version : le
+        // repli change de régime, pas d'époque.
         if ($scenario !== 'NORMAL' && empty($sem)) {
-            $sem    = $this->getPlanningSemaine($fk_user, 'NORMAL');
+            $sem    = $this->getPlanningSemaine($fk_user, 'NORMAL', $version);
             $replie = true;
         }
 

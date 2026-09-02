@@ -304,7 +304,59 @@ function dolipointage_jours_fr()
  * @param  int    $entity  Entité (null = entité courante)
  * @return array           [scenario][jour_semaine][ordre] = ['debut'=>'HH:MM', 'fin'=>'HH:MM']
  */
-function dolipointage_planning_fetch($db, $fk_user, $entity = null)
+/**
+ * La version d'horaires en vigueur un jour donné, pour un employé.
+ *
+ * Constat 5.0. Une VERSION est l'ensemble des lignes de planning partageant
+ * une même date_debut ; elle vaut jusqu'à ce qu'une suivante commence.
+ *
+ * Pendant du versionApplicable() de la classe, pour les écrans. Le moteur a
+ * le sien, qui met la liste des versions en cache : il interroge le planning
+ * trente et une fois par récapitulatif, alors qu'un écran le fait une fois.
+ *
+ * RETOURNE NULL AVANT LA PREMIÈRE VERSION — le module n'avait alors pas
+ * d'horaire pour cet employé, et rien ne doit être inventé à sa place.
+ *
+ * @param  DoliDB   $db      Base
+ * @param  int      $fk_user Employé
+ * @param  string   $date    'Y-m-d'
+ * @param  int|null $entity  Entité
+ * @return string|null       Date de début de la version, ou null
+ */
+function dolipointage_planning_version_a_la_date($db, $fk_user, $date, $entity = null)
+{
+    global $conf;
+    if ($entity === null) {
+        $entity = $conf->entity;
+    }
+
+    $res = $db->query("SELECT MAX(date_debut) AS version"
+        . " FROM " . MAIN_DB_PREFIX . "dolipointage_planning"
+        . " WHERE fk_user = " . (int) $fk_user
+        . " AND entity = " . (int) $entity
+        . " AND date_debut <= '" . $db->escape(substr((string) $date, 0, 10)) . "'");
+    if (!$res) {
+        return null;
+    }
+    $o = $db->fetch_object($res);
+    $db->free($res);
+
+    return (!empty($o->version)) ? substr($o->version, 0, 10) : null;
+}
+
+/**
+ * Toutes les versions d'horaires d'un employé, de la plus récente à la plus
+ * ancienne.
+ *
+ * Sert à l'écran de saisie : la version en tête est celle qu'on modifie, les
+ * suivantes se consultent sans se toucher.
+ *
+ * @param  DoliDB   $db      Base
+ * @param  int      $fk_user Employé
+ * @param  int|null $entity  Entité
+ * @return array             Dates 'Y-m-d', la plus récente en premier
+ */
+function dolipointage_planning_versions($db, $fk_user, $entity = null)
 {
     global $conf;
     if ($entity === null) {
@@ -312,10 +364,47 @@ function dolipointage_planning_fetch($db, $fk_user, $entity = null)
     }
 
     $out = [];
+    $res = $db->query("SELECT DISTINCT date_debut"
+        . " FROM " . MAIN_DB_PREFIX . "dolipointage_planning"
+        . " WHERE fk_user = " . (int) $fk_user
+        . " AND entity = " . (int) $entity
+        . " ORDER BY date_debut DESC");
+    if ($res) {
+        while ($o = $db->fetch_object($res)) {
+            $out[] = substr($o->date_debut, 0, 10);
+        }
+        $db->free($res);
+    }
+
+    return $out;
+}
+
+function dolipointage_planning_fetch($db, $fk_user, $entity = null, $version = null)
+{
+    global $conf;
+    if ($entity === null) {
+        $entity = $conf->entity;
+    }
+
+    // UNE SEULE VERSION À LA FOIS — constat 5.0.
+    //
+    // Sans ce filtre, l'écran de saisie afficherait les créneaux de toutes les
+    // versions superposés : deux horaires du mardi matin dans la même case.
+    // $version vaut null pour « celle en vigueur aujourd'hui », ce qui est le
+    // besoin de l'écran ; une date pour consulter une version précédente.
+    if ($version === null) {
+        $version = dolipointage_planning_version_a_la_date($db, $fk_user, dol_print_date(dol_now(), '%Y-%m-%d'), $entity);
+    }
+    if ($version === null) {
+        return [];   // aucun horaire saisi pour cet employé
+    }
+
+    $out = [];
     $sql = "SELECT scenario, jour_semaine, ordre, heure_debut, heure_fin"
         . " FROM " . MAIN_DB_PREFIX . "dolipointage_planning"
         . " WHERE fk_user = " . (int) $fk_user
         . " AND entity = " . (int) $entity
+        . " AND date_debut = '" . $db->escape($version) . "'"
         . " ORDER BY scenario ASC, jour_semaine ASC, ordre ASC";
 
     $res = $db->query($sql);
@@ -380,14 +469,26 @@ function dolipointage_planning_synthese($db, $entity = null)
         $entity = $conf->entity;
     }
 
+    // LA VERSION EN VIGUEUR AUJOURD'HUI, employé par employé — constat 5.0.
+    //
+    // Cette fonction agrège pour TOUS les employés à la fois : sans le
+    // filtre, elle additionnerait les créneaux de toutes les versions et
+    // annoncerait des semaines de quatre-vingts heures. La sous-requête
+    // corrélée choisit, pour chaque employé, sa version applicable ce jour.
+    $aujourdhui = dol_print_date(dol_now(), '%Y-%m-%d');
+
     $out = [];
-    $sql = "SELECT fk_user, scenario, COUNT(DISTINCT jour_semaine) AS nb_jours,"
-        . " SUM(TIME_TO_SEC(TIMEDIFF(heure_fin, heure_debut))) AS secondes,"
-        . " MD5(GROUP_CONCAT(CONCAT_WS('|', jour_semaine, ordre, heure_debut, heure_fin)"
-        . "     ORDER BY jour_semaine, ordre SEPARATOR ';')) AS signature"
-        . " FROM " . MAIN_DB_PREFIX . "dolipointage_planning"
-        . " WHERE entity = " . (int) $entity
-        . " GROUP BY fk_user, scenario";
+    $sql = "SELECT p.fk_user, p.scenario, COUNT(DISTINCT p.jour_semaine) AS nb_jours,"
+        . " SUM(TIME_TO_SEC(TIMEDIFF(p.heure_fin, p.heure_debut))) AS secondes,"
+        . " MD5(GROUP_CONCAT(CONCAT_WS('|', p.jour_semaine, p.ordre, p.heure_debut, p.heure_fin)"
+        . "     ORDER BY p.jour_semaine, p.ordre SEPARATOR ';')) AS signature"
+        . " FROM " . MAIN_DB_PREFIX . "dolipointage_planning p"
+        . " WHERE p.entity = " . (int) $entity
+        . " AND p.date_debut = (SELECT MAX(v.date_debut)"
+        . "                       FROM " . MAIN_DB_PREFIX . "dolipointage_planning v"
+        . "                      WHERE v.fk_user = p.fk_user AND v.entity = p.entity"
+        . "                        AND v.date_debut <= '" . $db->escape($aujourdhui) . "')"
+        . " GROUP BY p.fk_user, p.scenario";
 
     $res = $db->query($sql);
     if ($res) {
