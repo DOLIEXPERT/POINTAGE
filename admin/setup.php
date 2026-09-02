@@ -452,12 +452,24 @@ print '<td><input type="time" name="DOLIPOINTAGE_HEURE_CRON" class="flat" value=
 // Ce réglage sert à créer le travail planifié à la bonne heure. Une fois
 // celui-ci créé, c'est sa propre fiche qui commande : le dire évite de chercher
 // pourquoi un changement ici reste sans effet.
+// CE TEXTE ENVOYAIT AU MAUVAIS ENDROIT, et c'est ce qui le rendait dangereux.
+//
+// Il renvoyait à « Outils d'administration → Travaux planifiés » pour changer
+// l'heure. Sur cette instance, l'heure réelle est celle de la tâche cron de
+// l'hébergeur, qui appelle scripts/run_cron.php directement — le travail
+// planifié de Dolibarr n'est jamais exécuté, et il est déclaré désactivé.
+//
+// Les deux valaient 20:00 par coïncidence : personne ne pouvait s'en
+// apercevoir avant de changer l'un en croyant changer l'autre. Constat 4.30.
 print '<td class="opacitymedium">'
-    . 'Heure de première exécution du travail planifié « DoliPointage — contrôle des sorties '
-    . 'manquantes », créé à l\'activation du module (défaut : 20:00). Pour modifier sa '
-    . 'programmation ensuite, passez par '
-    . '<a href="' . DOL_URL_ROOT . '/cron/list.php">Outils d\'administration → Travaux planifiés</a>. '
-    . 'Le contrôle ne s\'exécute que si une tâche cron de l\'hébergeur appelle Dolibarr.'
+    . 'Heure de référence, <b>indicative sur cette instance</b>.'
+    . '<br><b>L\'heure réelle du contrôle est celle de la tâche cron de l\'hébergeur</b>'
+    . ' — cPanel → Tâches cron —, qui appelle directement'
+    . ' <span style="font-family:monospace">custom/dolipointage/scripts/run_cron.php</span>.'
+    . ' Modifier le champ ci-contre ne la change pas.'
+    . '<br>Le compte rendu de chaque passage est dans le fichier journal de cette'
+    . ' tâche, et <b>nulle part ailleurs</b> : ni dans les Travaux planifiés, dont la'
+    . ' fiche reste figée, ni dans le journal Dolibarr.'
     . '</td>';
 print '</tr>';
 print '</table>';

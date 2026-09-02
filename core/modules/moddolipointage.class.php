@@ -164,11 +164,31 @@ class modDolipointage extends DolibarrModules
                 'method'        => 'cronControleSoir',
                 'parameters'    => '',
                 'comment'       => 'Enregistre une anomalie pour chaque employé entré sans être sorti, '
-                    . 'et prévient le chef d\'atelier sur Telegram. À exécuter une fois par jour, en fin de journée.',
+                    . 'et prévient le chef d\'atelier sur Telegram. À exécuter une fois par jour, en fin de journée. '
+                    . 'DÉSACTIVÉ sur les instances dont la racine web ne s\'appelle pas htdocs : '
+                    . 'le contrôle y passe par scripts/run_cron.php, appelé par la cron de l\'hébergeur.',
                 'frequency'     => 1,
                 'unitfrequency' => 3600 * 24,
                 'priority'      => 50,
-                'status'        => 1,
+                // DÉSACTIVÉ, et ce n'est pas une précaution : sur cette instance
+                // ce travail ne peut PAS s'exécuter.
+                //
+                // Le lanceur natif de Dolibarr cherche master.inc.php dans
+                // ../../htdocs/ ; la racine web s'appelle ici « gestion ». Le
+                // contrôle du soir passe donc par scripts/run_cron.php, appelé
+                // directement par la cron de l'hébergeur — et cet appel direct
+                // n'alimente pas le registre des travaux planifiés.
+                //
+                // Laissé à 1, le travail apparaissait « Programmé » avec des
+                // compteurs figés au jour de l'installation. Deux personnes ont
+                // conclu, le 02/09/2026, que le contrôle était arrêté depuis dix
+                // jours alors qu'il tournait tous les soirs. C'était le constat
+                // 4.30 : l'écran mentait, pas le dispositif.
+                //
+                // Désactivé plutôt que supprimé : l'entrée documente l'intention,
+                // et redevient utilisable telle quelle sur une installation à
+                // l'arborescence standard — il suffira d'y remettre 1.
+                'status'        => 0,
                 'test'          => 'isModEnabled("dolipointage")',
                 'datestart'     => $datestart,
             ],

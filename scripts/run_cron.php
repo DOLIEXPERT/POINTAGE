@@ -10,15 +10,45 @@
  * remonte jusqu'à la racine Dolibarr, quel que soit son nom.
  *
  * UTILISATION (tâche cron cPanel, une fois par jour en fin de journée) :
- *   /usr/local/bin/php /home/xxx/public_html/gestion/custom/dolipointage/scripts/run_cron.php >/dev/null 2>&1
+ *   0 20 * * *  /usr/local/bin/php
+ *     /home/xxx/public_html/gestion/custom/dolipointage/scripts/run_cron.php
+ *     >> /home/xxx/cron_dolipointage.log 2>&1
  *
- * La redirection vers /dev/null évite un courriel à chaque exécution ; le
- * compte rendu reste consultable dans la table des travaux planifiés et dans
- * le journal Dolibarr.
+ * ─────────────────────────────────────────────────────────────────────
+ * OÙ VA LE COMPTE RENDU — corrigé le 02/09/2026
  *
- * Ce script REMPLACE le lanceur natif pour le seul contrôle du soir. Si la
- * tâche cron standard de Dolibarr est en place, il devient inutile : le
- * travail planifié déclaré par le module suffit.
+ * DANS LE FICHIER DE LA LIGNE CRON, ET NULLE PART AILLEURS.
+ *
+ * Ce script écrit son résultat sur la sortie standard ; c'est la
+ * redirection « >> » de la tâche cPanel qui le conserve. Sans elle, aucun
+ * compte rendu n'existe.
+ *
+ * Cet en-tête affirmait que le compte rendu « reste consultable dans la
+ * table des travaux planifiés et dans le journal Dolibarr ». LES DEUX
+ * MOITIÉS SONT FAUSSES, et elles ont coûté une demi-journée d'analyse :
+ *
+ *   - la TABLE DES TRAVAUX PLANIFIÉS n'est alimentée que par le lanceur
+ *     natif. Ce script appelle la méthode directement : les compteurs, la
+ *     dernière exécution et le compte rendu de la fiche ne bougent jamais.
+ *     Elle reste figée au jour de l'installation, et donne à croire que le
+ *     contrôle est arrêté depuis. Constat 4.30 ;
+ *
+ *   - le JOURNAL DOLIBARR n'écrit rien sur cette instance, module de
+ *     journalisation actif compris. Constat 4.29.
+ *
+ * NE PAS rediriger vers /dev/null. C'était le conseil d'origine ; il
+ * détruirait la seule trace qui existe.
+ * ─────────────────────────────────────────────────────────────────────
+ *
+ * Ce script REMPLACE le lanceur natif pour le seul contrôle du soir, et ce
+ * n'est PAS un dépannage provisoire : ici le lanceur natif ne peut pas
+ * fonctionner, pour la raison donnée plus haut — la racine web s'appelle
+ * « gestion » et non « htdocs ».
+ *
+ * Le travail planifié déclaré par le module est donc inutilisable sur cette
+ * instance. Il est déclaré DÉSACTIVÉ dans le descripteur depuis le
+ * 02/09/2026, pour que son écran cesse d'affirmer un état qui n'est pas le
+ * sien.
  */
 
 // Exécution en ligne de commande uniquement. Le fichier vit sous la racine
