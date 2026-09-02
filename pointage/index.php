@@ -464,6 +464,31 @@ print <<<'JSBAR'
 JSBAR;
 print PHP_EOL;
 
+// ── Santé du contrôle du soir ────────────────────────────────────────
+//
+// MUET QUAND TOUT VA BIEN. Un bandeau permanent annonçant que tout est normal
+// cesse d'être lu en trois jours, et c'est le premier jour anormal qu'on rate.
+//
+// Il répond à deux questions que rien n'exposait : le contrôle a-t-il tourné,
+// et a-t-il pu prévenir ? Le registre des travaux planifiés de Dolibarr ne les
+// voit pas — la tâche de l'hébergeur appelle le module directement (4.30) — et
+// le fichier journal ne s'ouvre pas tout seul : il a fallu dix jours pour y
+// découvrir un Telegram tombé (4.23).
+$alerte_controle = dolipointage_controle_soir_alerte($db);
+if ($alerte_controle !== null) {
+    $grave = ($alerte_controle['ton'] === 'grave');
+    print '<div style="border:1px solid ' . ($grave ? '#fecaca' : '#fde68a') . ';'
+        . 'border-left:3px solid ' . ($grave ? '#b91c1c' : '#b45309') . ';'
+        . 'background:' . ($grave ? '#fff5f5' : '#fffbeb') . ';'
+        . 'border-radius:10px;padding:13px 18px;margin-bottom:24px">';
+    print '<div style="font-size:15px;font-weight:600;color:'
+        . ($grave ? '#b91c1c' : '#92400e') . '">'
+        . dol_escape_htmltag($alerte_controle['titre']) . '</div>';
+    print '<div style="font-size:13px;color:#666;margin-top:4px;line-height:1.5">'
+        . dol_escape_htmltag($alerte_controle['detail']) . '</div>';
+    print '</div>';
+}
+
 // ── Scénario de planning ─────────────────────────────────────────────
 $periode_scenario = dolipointage_scenario_periode_courante($db);
 $synth_planning   = dolipointage_planning_synthese($db);

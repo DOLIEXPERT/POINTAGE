@@ -45,7 +45,11 @@ print '<code>' . MAIN_DB_PREFIX . 'dolipointage_scenario</code><br>';
 print '<code>' . MAIN_DB_PREFIX . 'dolipointage_user_config</code><br>';
 print '<code>' . MAIN_DB_PREFIX . 'dolipointage_justification</code><br>';
 print '<code>' . MAIN_DB_PREFIX . 'dolipointage_justification_msg</code><br>';
-print '<code>' . MAIN_DB_PREFIX . 'dolipointage_config</code> <span class="opacitymedium">(inutilisée)</span>';
+// Elle ne l'est plus depuis le 02/09/2026 : elle porte l'état du dernier
+// passage du contrôle du soir, que le tableau de bord lit pour signaler une
+// panne sans qu'il ait fallu ajouter une colonne. Constats 4.23 et 4.30.
+print '<code>' . MAIN_DB_PREFIX . 'dolipointage_config</code> '
+    . '<span class="opacitymedium">(état du contrôle du soir)</span>';
 print '</td></tr>';
 print '</table>';
 

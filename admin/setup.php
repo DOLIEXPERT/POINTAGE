@@ -83,6 +83,7 @@ if ($action === 'update' && $user->hasRight('dolipointage', 'administrer')) {
         dolibarr_set_const($db, 'DOLIPOINTAGE_TELEGRAM_CHAT_ID', $telegram_chat_id, 'chaine', 0, '', $conf->entity);
         dolibarr_set_const($db, 'DOLIPOINTAGE_HEURE_CRON',       $heure_cron,       'chaine', 0, '', $conf->entity);
         dolibarr_set_const($db, 'DOLIPOINTAGE_ALERTE_EMAIL',     GETPOST('DOLIPOINTAGE_ALERTE_EMAIL', 'alphanohtml'), 'chaine', 0, '', $conf->entity);
+        dolibarr_set_const($db, 'DOLIPOINTAGE_SUPERVISION_EMAIL', GETPOST('DOLIPOINTAGE_SUPERVISION_EMAIL', 'alphanohtml'), 'chaine', 0, '', $conf->entity);
 
         setEventMessages($langs->trans('SetupSaved'), null, 'mesgs');
         header('Location: ' . $_SERVER['PHP_SELF']);
@@ -248,6 +249,9 @@ $telegram_token   = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_TOKEN',   '');
 $telegram_chat_id = getDolGlobalString('DOLIPOINTAGE_TELEGRAM_CHAT_ID', '');
 $heure_cron       = getDolGlobalString('DOLIPOINTAGE_HEURE_CRON',        '20:00');
 $alerte_email     = getDolGlobalString('DOLIPOINTAGE_ALERTE_EMAIL',      '');
+// Vide par défaut, et volontairement : tant que personne ne la renseigne,
+// aucun message ne part chez le prestataire. Constat 4.21.
+$supervision_email = getDolGlobalString('DOLIPOINTAGE_SUPERVISION_EMAIL', '');
 
 $sql_users = "SELECT u.rowid, u.firstname, u.lastname"
     . " FROM " . MAIN_DB_PREFIX . "user u"
@@ -397,6 +401,23 @@ print '<td><input type="email" name="DOLIPOINTAGE_ALERTE_EMAIL" class="flat minw
     . ' value="' . dol_escape_htmltag($alerte_email) . '" placeholder="atelier@exemple.fr" style="width:260px"></td>';
 print '<td class="opacitymedium">Destinataire du contrôle du soir. Laissez vide pour utiliser l\'adresse '
     . 'du chef d\'atelier ci-dessus.</td>';
+print '</tr>';
+
+// L'adresse de supervision — constat 4.21.
+//
+// CE N'EST PAS UNE COPIE DU RAPPORT, et c'est tout le point. Une copie cachée
+// aurait envoyé à un tiers les noms des salariés et leurs anomalies de
+// présence, à l'insu de tous. Ce destinataire-ci ne reçoit que la panne, sans
+// aucun nom, et uniquement quand un canal tombe.
+print '<tr class="oddeven">';
+print '<td>E-mail de supervision</td>';
+print '<td><input type="email" name="DOLIPOINTAGE_SUPERVISION_EMAIL" class="flat minwidth200"'
+    . ' value="' . dol_escape_htmltag($supervision_email) . '" placeholder="(vide)" style="width:260px"></td>';
+print '<td class="opacitymedium"><b>Prévenu uniquement quand un canal d\'alerte échoue</b> — jamais '
+    . 'sur un contrôle normal. Le message dit quel canal est tombé et combien de lignes attendaient ; '
+    . '<b>il ne contient aucun nom de salarié</b>, et le rapport lui-même ne lui est pas envoyé.'
+    . '<br>Destiné au prestataire, pour savoir que le mécanisme est vivant. Laissez vide pour n\'envoyer '
+    . 'à personne.</td>';
 print '</tr>';
 print '</table>';
 

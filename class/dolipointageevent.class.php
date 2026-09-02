@@ -1942,12 +1942,34 @@ class DolipointageEvent
         $this->output = '';
         $this->error  = '';
 
+        // Le passage précédent, lu AVANT d'écrire celui-ci : c'est la seule
+        // occasion de constater notre propre trou. Si la tâche est restée
+        // muette une semaine, personne ne l'apprendra jamais autrement — le
+        // registre des travaux planifiés ne voit pas ces passages (4.30).
+        dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+        $precedent = dolipointage_etat_controle_lire($this->db);
+        $trou      = '';
+        if (!empty($precedent['dt'])) {
+            $ts_prec = strtotime($precedent['dt']);
+            $jours   = $ts_prec ? (int) floor((dol_now() - $ts_prec) / 86400) : 0;
+            if ($jours >= 2) {
+                $trou = ' Reprise après ' . $jours . ' jours sans passage.';
+            }
+        }
+
         $jour = date('Y-m-d');
         $nb   = $this->checkAllSortiesManquantes();
 
         if ($nb < 0) {
             $this->error  = 'Contrôle des sorties manquantes en échec : ' . $this->error;
-            $this->output = $this->error;
+            $this->output = $this->error . $trou;
+            dolipointage_etat_controle_ecrire($this->db, [
+                'dt'        => dol_print_date(dol_now(), '%Y-%m-%d %H:%M:%S'),
+                'resultat'  => 'echec',
+                'envoi'     => false,
+                'manquants' => 0,
+                'message'   => $this->error,
+            ]);
             return 1;
         }
 
@@ -1958,7 +1980,16 @@ class DolipointageEvent
 
         if (empty($manquants)) {
             $this->output = 'Aucune sortie manquante le ' . dol_print_date(dol_now(), 'day')
-                . ' — aucune alerte envoyée.';
+                . ' — aucune alerte envoyée.' . $trou;
+            // ON ENREGISTRE MÊME QUAND IL N'Y A RIEN À DIRE. C'est le passage
+            // qui compte, pas l'envoi : sans cette ligne, six soirs calmes
+            // laisseraient croire que le contrôle est arrêté depuis six jours.
+            dolipointage_etat_controle_ecrire($this->db, [
+                'dt'        => dol_print_date(dol_now(), '%Y-%m-%d %H:%M:%S'),
+                'resultat'  => 'rien',
+                'envoi'     => false,
+                'manquants' => 0,
+            ]);
             return 0;
         }
 
@@ -1991,7 +2022,30 @@ class DolipointageEvent
             : ('e-mail NON envoyé (' . $mail . ')');
         $canaux[] = ($tg   === true) ? 'Telegram envoyé' : ('Telegram non envoyé (' . $tg . ')');
 
-        $this->output = $resume . implode(' — ', $canaux) . '.';
+        $this->output = $resume . implode(' — ', $canaux) . '.' . $trou;
+
+        // L'état du passage, avec le sort de CHAQUE canal. C'est lui que le
+        // tableau de bord lit pour dire « n'a pas pu envoyer sur Telegram » :
+        // le travail se déclare réussi dès qu'un canal passe, et sans cette
+        // ligne l'échec de l'autre ne se voit nulle part (4.23). Le 23/08,
+        // Telegram a répondu « chat not found » et personne ne l'a su pendant
+        // dix jours.
+        dolipointage_etat_controle_ecrire($this->db, [
+            'dt'        => dol_print_date(dol_now(), '%Y-%m-%d %H:%M:%S'),
+            'resultat'  => ($mail === true || $tg === true) ? 'envoye' : 'aucun_canal',
+            'envoi'     => true,
+            'manquants' => count($lignes),
+            'mail'      => ($mail === true) ? true : (string) $mail,
+            'tg'        => ($tg   === true) ? true : (string) $tg,
+        ]);
+
+        // Un canal en échec ne fait pas échouer le travail, mais il ne doit
+        // plus passer inaperçu : la supervision est prévenue, si une adresse
+        // est renseignée. Elle ne reçoit QUE les incidents, et son message ne
+        // porte aucun nom de salarié — voir avertirSupervision().
+        if ($mail !== true || $tg !== true) {
+            $this->avertirSupervision($mail, $tg, count($lignes));
+        }
 
         // Tant qu'un canal a fonctionné, la mission est remplie : inutile
         // d'afficher le travail en erreur tous les soirs parce que Telegram
@@ -2003,6 +2057,65 @@ class DolipointageEvent
         $this->error = $this->output;
 
         return 1;
+    }
+
+    /**
+     * Prévient la supervision qu'un canal d'alerte a échoué.
+     *
+     * Constat 4.21. Depuis le 26/08/2026 les alertes partent chez le client, ce
+     * qui est le bon destinataire — mais plus personne côté prestataire ne sait
+     * si le mécanisme fonctionne encore. On l'apprendrait par un appel.
+     *
+     * CE N'EST PAS UNE COPIE DU RAPPORT, et c'était le point de conception.
+     * Une copie cachée aurait envoyé à un tiers les noms des salariés et leurs
+     * anomalies de présence, à l'insu de tous. Ce message-ci ne porte AUCUN
+     * NOM : il dit qu'un canal est tombé, et combien de lignes attendaient. Le
+     * rapport, lui, reste chez le client, seul.
+     *
+     * Et il ne part QUE sur incident. Un avis quotidien « tout va bien » ne
+     * serait plus lu au bout d'une semaine.
+     *
+     * @param  mixed $mail Retour d'envoyerEmail : true, ou la raison de l'échec
+     * @param  mixed $tg   Retour d'envoyerTelegram, même convention
+     * @param  int   $nb   Nombre de sorties manquantes à signaler
+     * @return void
+     */
+    private function avertirSupervision($mail, $tg, $nb)
+    {
+        $adresse = trim(getDolGlobalString('DOLIPOINTAGE_SUPERVISION_EMAIL', ''));
+        if ($adresse === '') {
+            return;
+        }
+
+        $rates = [];
+        if ($mail !== true) { $rates[] = 'e-mail (' . $mail . ')'; }
+        if ($tg   !== true) { $rates[] = 'Telegram (' . $tg . ')'; }
+
+        $societe = getDolGlobalString('MAIN_INFO_SOCIETE_NOM', 'instance');
+        $sujet   = '[DoliPointage] ' . $societe . ' — canal d\'alerte en échec';
+        $corps   = 'Le contrôle du soir du ' . dol_print_date(dol_now(), 'dayhour')
+            . ' avait ' . (int) $nb . ' sortie(s) manquante(s) à signaler.' . "\n\n"
+            . 'Canal en échec : ' . implode(' — ', $rates) . "\n\n"
+            . (($mail === true || $tg === true)
+                ? 'L\'autre canal est passé : le destinataire a été prévenu.'
+                : 'AUCUN CANAL N\'EST PASSÉ : personne n\'a été prévenu.')
+            . "\n\n"
+            . 'Ce message ne contient aucune donnée nominative, et ne part que '
+            . 'sur incident.';
+
+        // Envoi direct plutôt que par envoyerEmail(), qui vise l'adresse
+        // d'alerte du client : ce message-ci ne doit jamais partir chez lui.
+        $from = getDolGlobalString('MAIN_MAIL_EMAIL_FROM', '');
+        if ($from === '') { return; }
+
+        require_once DOL_DOCUMENT_ROOT . '/core/class/CMailFile.class.php';
+
+        $envoi = new CMailFile($sujet, $adresse, $from, $corps);
+        // L'échec de CET envoi n'est pas remonté, et c'est délibéré : il ne
+        // doit pas faire échouer un contrôle qui a par ailleurs fait son
+        // travail. S'il ne part pas, le bandeau du tableau de bord reste, lui,
+        // la trace qui compte.
+        $envoi->sendfile();
     }
 
     /**

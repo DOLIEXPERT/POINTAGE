@@ -888,3 +888,161 @@ function dolipointage_motif_mois_ferme($date)
         . $grace . ' du mois suivant. Voyez votre responsable, qui peut encore '
         . 'saisir pour vous.';
 }
+
+
+/* ─────────────────────────────────────────────────────────────────────
+ * ÉTAT DU CONTRÔLE DU SOIR — constats 4.23 et 4.30
+ *
+ * Deux questions que personne ne pouvait poser au module : « a-t-il
+ * tourné ? » et « a-t-il pu prévenir ? »
+ *
+ * POURQUOI CETTE TABLE, NI COLONNE NI CONSTANTE.
+ * dolipointage_config est un magasin clé-valeur livré avec le module depuis
+ * l'origine, présent sur les trois instances, et resté inutilisé. Il évite un
+ * changement de schéma — donc un cycle d'étalonnage — pour une donnée qui
+ * n'est ni de la paie ni de la configuration : c'est un état d'exploitation.
+ * Une constante aurait suffi techniquement, mais celles que le module déclare
+ * sont supprimées à sa désactivation (constat 4.7) : l'état de santé
+ * disparaîtrait au moment précis où on viendrait le consulter.
+ *
+ * POURQUOI LE DERNIER PASSAGE, ET NON LE DERNIER ENVOI.
+ * Le contrôle n'envoie rien les soirs sans anomalie ; ses canaux ne sont donc
+ * éprouvés que lorsqu'il y a quelque chose à dire — six soirs consécutifs sans
+ * le moindre envoi, du 27/08 au 01/09. Un indicateur fondé sur le dernier
+ * envoi resterait muet pendant que les deux canaux sont morts.
+ * ───────────────────────────────────────────────────────────────────── */
+
+/** Clé unique de l'état du contrôle du soir dans dolipointage_config. */
+define('DOLIPOINTAGE_CLE_ETAT_CONTROLE', 'CONTROLE_SOIR_ETAT');
+
+/**
+ * Lit l'état du dernier passage du contrôle du soir.
+ *
+ * @param  DoliDB   $db     Base
+ * @param  int|null $entity Entité, celle du contexte par défaut
+ * @return array|null       L'état, ou null si le contrôle n'a jamais tourné
+ */
+function dolipointage_etat_controle_lire($db, $entity = null)
+{
+    global $conf;
+    if ($entity === null) { $entity = $conf->entity; }
+
+    $res = $db->query("SELECT param_value FROM " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " WHERE param_key = '" . $db->escape(DOLIPOINTAGE_CLE_ETAT_CONTROLE) . "'"
+        . " AND entity = " . (int) $entity . " LIMIT 1");
+    if (!$res || $db->num_rows($res) === 0) {
+        if ($res) { $db->free($res); }
+        return null;
+    }
+    $obj = $db->fetch_object($res);
+    $db->free($res);
+
+    // Une valeur illisible ne doit pas casser l'écran qui l'affiche : on la
+    // traite comme une absence d'état, ce qu'elle est en pratique.
+    $etat = json_decode((string) $obj->param_value, true);
+
+    return (is_array($etat) && !empty($etat['dt'])) ? $etat : null;
+}
+
+/**
+ * Enregistre le passage qui vient d'avoir lieu.
+ *
+ * Écrase : on garde le dernier passage, pas leur histoire. La suite des
+ * passages vit dans le fichier journal de la tâche cron de l'hébergeur, qui
+ * reste la source de vérité sur cette instance.
+ *
+ * @param  DoliDB   $db     Base
+ * @param  array    $etat   État à conserver
+ * @param  int|null $entity Entité
+ * @return bool             Vrai si écrit
+ */
+function dolipointage_etat_controle_ecrire($db, array $etat, $entity = null)
+{
+    global $conf;
+    if ($entity === null) { $entity = $conf->entity; }
+
+    $valeur = json_encode($etat, JSON_UNESCAPED_UNICODE);
+    $cle    = $db->escape(DOLIPOINTAGE_CLE_ETAT_CONTROLE);
+
+    $res    = $db->query("SELECT rowid FROM " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " WHERE param_key = '" . $cle . "' AND entity = " . (int) $entity . " LIMIT 1");
+    $existe = ($res && $db->num_rows($res) > 0);
+    if ($res) { $db->free($res); }
+
+    if ($existe) {
+        return (bool) $db->query("UPDATE " . MAIN_DB_PREFIX . "dolipointage_config"
+            . " SET param_value = '" . $db->escape($valeur) . "'"
+            . " WHERE param_key = '" . $cle . "' AND entity = " . (int) $entity);
+    }
+
+    return (bool) $db->query("INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " (entity, param_key, param_value, date_creation) VALUES ("
+        . (int) $entity . ", '" . $cle . "', '" . $db->escape($valeur) . "', '"
+        . $db->idate(dol_now()) . "')");
+}
+
+/**
+ * Ce que le tableau de bord doit dire du contrôle du soir — ou rien.
+ *
+ * MUET QUAND TOUT VA BIEN, et c'est la règle qui décide de son utilité. Un
+ * bandeau permanent annonçant que tout est normal cesse d'être lu en trois
+ * jours, et c'est le premier jour anormal qu'on rate.
+ *
+ * @param  DoliDB $db Base
+ * @return array|null ['ton','titre','detail'], ou null s'il n'y a rien à dire
+ */
+function dolipointage_controle_soir_alerte($db)
+{
+    $etat = dolipointage_etat_controle_lire($db);
+
+    // Jamais tourné : on ne crie pas au loup sur une instance qu'on vient
+    // d'installer. L'écran Paramètres explique où se règle la tâche.
+    if ($etat === null) { return null; }
+
+    $ts = strtotime($etat['dt']);
+    if (!$ts) { return null; }
+
+    // 36 heures : plus d'un jour, moins de deux. Un contrôle quotidien qui a
+    // sauté un soir se voit dès le lendemain matin, sans qu'un décalage
+    // d'horaire ou un changement d'heure ne déclenche une fausse alerte.
+    $heures = (dol_now() - $ts) / 3600;
+    if ($heures > 36) {
+        $jours = max(1, (int) round($heures / 24));
+        return [
+            'ton'    => 'grave',
+            'titre'  => 'Le contrôle du soir n\'a pas tourné depuis ' . $jours
+                . ' jour' . ($jours > 1 ? 's' : ''),
+            'detail' => 'Dernier passage le ' . dol_print_date($ts, 'dayhour')
+                . '. Les sorties manquantes ne sont plus détectées et personne n\'est'
+                . ' prévenu. La tâche est celle de l\'hébergeur, pas celle de Dolibarr'
+                . ' — voyez les Paramètres du module.',
+        ];
+    }
+
+    // Un canal en échec. Le travail s'est déclaré réussi parce que l'autre est
+    // passé — c'est le bon choix, mais l'échec doit se voir quelque part.
+    $rates = [];
+    if (isset($etat['mail']) && $etat['mail'] !== true) { $rates[] = 'e-mail'; }
+    if (isset($etat['tg'])   && $etat['tg']   !== true) { $rates[] = 'Telegram'; }
+
+    if (!empty($rates) && !empty($etat['envoi'])) {
+        $deux   = (count($rates) === 2);
+        $raison = '';
+        if (!$deux) {
+            $r = ($rates[0] === 'Telegram') ? ($etat['tg'] ?? '') : ($etat['mail'] ?? '');
+            if (is_string($r) && $r !== '') { $raison = ' (' . $r . ')'; }
+        }
+        return [
+            'ton'   => $deux ? 'grave' : 'attention',
+            'titre' => $deux
+                ? 'Le contrôle du soir n\'a pu prévenir par aucun canal'
+                : 'Le contrôle du soir n\'a pas pu envoyer sur ' . $rates[0],
+            'detail' => 'Passage du ' . dol_print_date($ts, 'dayhour') . ' : '
+                . (int) ($etat['manquants'] ?? 0) . ' sortie(s) manquante(s) à signaler, '
+                . implode(' et ', $rates) . ' en échec' . $raison . '.'
+                . ($deux ? ' Personne n\'a été prévenu.' : ''),
+        ];
+    }
+
+    return null;
+}
