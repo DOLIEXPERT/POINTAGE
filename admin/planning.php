@@ -209,6 +209,45 @@ if ($action === 'save' && $fk_user_target > 0) {
             }
         }
 
+        // ── UN FORMULAIRE VIDE N'EST PAS UN ENREGISTREMENT ───────────
+        //
+        // Sans ce contrôle, vider les champs puis enregistrer supprimait le
+        // planning : le DELETE de la version partait, aucune ligne ne le
+        // suivait, la transaction était validée, et l'écran annonçait
+        // « Planning enregistré — 0 créneau ». Un message de succès, pour un
+        // effacement.
+        //
+        // Ce qui disparaissait alors ne se voyait pas tout de suite : l'employé
+        // retombait sur la durée forfaitaire — 480 minutes au lieu de ses
+        // horaires réels — et PLUS AUCUN RETARD N'ÉTAIT DÉTECTÉ, puisque le
+        // moteur ne juge personne contre une heure que personne n'a convenue
+        // (SEC-20). Deux effets sur le chemin de la paie, sans un mot.
+        //
+        // Or vider un formulaire pour reprendre une saisie est le geste le plus
+        // naturel qui soit, et quatre personnes chez le client ont le droit
+        // d'ouvrir cet écran.
+        //
+        // Le refus est SANS DÉROGATION, volontairement. Supprimer les horaires
+        // d'un employé est une décision qui pèse sur sa paie : elle mérite une
+        // action qui le dise, pas un formulaire qu'on a vidé. Cette action
+        // viendra avec le bouton de suppression du constat 4.34 — même écran,
+        // même lot. D'ici là, la voie reste le SQL, et c'est assumé.
+        // Le refus se répare de lui-même : l'affichage relit le planning en base
+        // (dolipointage_planning_fetch, plus bas), donc les champs vidés
+        // disparaissent et les horaires réels reviennent à l'écran. Le message
+        // le dit, pour qu'on ne croie pas avoir perdu la saisie.
+        if (!$error && empty($rows)) {
+            $error++;
+            setEventMessages(
+                'Aucun horaire saisi. Enregistrer ainsi supprimerait les horaires de cet'
+                . ' employé : il retomberait sur la durée forfaitaire et ne serait plus'
+                . ' déclaré en retard. Rien n\'a été modifié — ses horaires actuels sont'
+                . ' réaffichés ci-dessous. Si cet employé ne doit plus être suivi,'
+                . ' décochez « concerné par le pointage » et laissez ses horaires en place.',
+                null, 'errors'
+            );
+        }
+
         if (!$error) {
             $concerne = GETPOST('concerne_pointage', 'int') ? 1 : 0;
             $now_sql  = $db->idate(dol_now());
@@ -460,6 +499,19 @@ if ($fk_user_target > 0 && isset($list_users[$fk_user_target])) {
     // elle que « corriger » doit réécrire, sans quoi modifier des horaires
     // programmés écraserait ceux d'aujourd'hui.
     print '<input type="hidden" name="version_editee" value="'
+        . dol_escape_htmltag((string) $v_affichee) . '">';
+    // Et la même valeur pour l'AFFICHAGE en cas de refus.
+    //
+    // Un enregistrement rejeté ne redirige pas : la page se réaffiche sur
+    // place, et sans ce champ elle repartait sur la version en vigueur —
+    // GETPOST('voir_version') ne trouvant rien dans un POST qui ne le portait
+    // pas. Qui éditait des horaires programmés voyait donc réapparaître ceux
+    // d'aujourd'hui après un refus, et pouvait croire sa version perdue.
+    //
+    // Vaut pour tous les refus de cet écran, mais c'est le garde-fou du
+    // formulaire vide qui déclenchera ce cas en pratique. Les deux vont
+    // ensemble.
+    print '<input type="hidden" name="voir_version" value="'
         . dol_escape_htmltag((string) $v_affichee) . '">';
 
     // ── Bandeau des versions ─────────────────────────────────────────
