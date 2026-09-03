@@ -133,14 +133,58 @@ $sql_ev = "SELECT e.fk_user, e.type_pointage, e.section,"
 $res_ev = $db->query($sql_ev);
 
 $all_events = [];
-$nb_anomalies_mois = 0;
 if ($res_ev) {
     while ($obj = $db->fetch_object($res_ev)) {
         $ymd = date('Y-m-d', $db->jdate($obj->pointage_dt));
         $all_events[$obj->fk_user][$ymd][] = $obj;
-        if ($obj->is_anomaly) $nb_anomalies_mois++;
     }
     $db->free($res_ev);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// LE COMPTEUR D'ANOMALIES SE COMPTE À PART, ET C'EST NÉCESSAIRE
+//
+// Il se déduisait de la boucle ci-dessus, donc de la requête ci-dessus,
+// qui borne sur DATE(pointage_dt). Or une SORTIE_MANQUANTE n'a PAS
+// d'horodatage — l'événement n'a pas eu lieu, il n'a pas d'heure — et
+// « DATE(NULL) BETWEEN … » vaut NULL, donc faux. Ces lignes-là étaient
+// invisibles au compteur.
+//
+// Relevé le 03/09/2026 sur un cas réel : le tableau de bord annonçait
+// 4 anomalies, il y en avait 5. L'invisible était une sortie d'après-midi
+// jamais badgée, c'est-à-dire UNE JOURNÉE SANS HEURE DE FIN — l'anomalie
+// la plus coûteuse de toutes.
+//
+// POURQUOI UNE REQUÊTE SÉPARÉE, ET NON LA MÊME CLAUSE AJOUTÉE CI-DESSUS.
+// Élargir la requête des pointages ferait entrer ces lignes dans
+// $all_events, où la clé est date('Y-m-d', jdate(pointage_dt)) : un
+// horodatage nul y produirait une journée fantôme en 1970, injectée dans
+// le calcul mensuel et dans les pastilles de présence. Le compteur a
+// besoin de ces lignes, le calcul des heures n'en veut pas. Deux besoins,
+// deux requêtes.
+//
+// Le rattachement au mois se fait par date_creation, comme dans la liste
+// des pointages : le contrôle du soir tourne à 20h le jour même, les deux
+// dates coïncident. Ce n'est exact que tant que c'est vrai — voir le 4.9,
+// qui reste ouvert sur la date propre de l'anomalie.
+// ─────────────────────────────────────────────────────────────────────
+$nb_anomalies_mois = 0;
+$sql_ano = "SELECT COUNT(*) as nb"
+    . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
+    . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
+    . "   ON c.fk_user=e.fk_user AND c.entity=".(int)$conf->entity
+    . " WHERE e.entity=" . (int)$conf->entity
+    . " AND e.is_anomaly = 1"
+    . " AND ((DATE(e.pointage_dt) BETWEEN '".$db->escape($date_start)."' AND '".$db->escape($date_end)."')"
+    . "   OR (e.pointage_dt IS NULL AND DATE(e.date_creation) BETWEEN '".$db->escape($date_start)."' AND '".$db->escape($date_end)."'))"
+    . " AND e.corrected=0"
+    . " AND e.deleted=0"
+    . " AND (c.concerne_pointage IS NULL OR c.concerne_pointage = 1)";
+$res_ano = $db->query($sql_ano);
+if ($res_ano) {
+    $o_ano = $db->fetch_object($res_ano);
+    $nb_anomalies_mois = (int) $o_ano->nb;
+    $db->free($res_ano);
 }
 
 // ─────────────────────────────────────────────────────────────────────
