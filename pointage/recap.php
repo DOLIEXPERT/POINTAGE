@@ -604,6 +604,17 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
                 . ' ce' . ($nb_degrade > 1 ? 's' : '') . ' jour' . ($nb_degrade > 1 ? 's' : '') . '-là.</div>';
         }
         ?>
+        <?php
+        // Constat 4.11 — la date d'édition figurait déjà en pied de page sans
+        // qu'on dise à quoi elle sert. Un pointage peut être corrigé après
+        // coup ; le document reste alors imprimé, signé, et faux. Le gel des
+        // mois passés rend ce cas rare, la dérogation le laisse possible :
+        // autant que le document porte sa propre limite.
+        ?>
+        <div style="margin-bottom:6px;">
+            Ce document reflète les pointages au moment de son édition.
+            Une correction ultérieure peut le rendre obsolète.
+        </div>
         Document généré par DOLIPOINTAGE — DOLIEXPERT &nbsp;|&nbsp; <?= $generated ?>
     </div>
 

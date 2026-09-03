@@ -20,6 +20,118 @@ $action  = GETPOST('action', 'aZ09');
 $eventid = GETPOST('eventid', 'int');
 
 // ─────────────────────────────────────────────────────────────────────
+// LE GEL DES MOIS PASSÉS — CONSTAT 4.11
+//
+// Un pointage de juillet se supprimait depuis un écran d'août, sans le
+// moindre garde-fou, et le récapitulatif de juillet changeait sur-le-champ.
+// La règle des mois clos existait pourtant déjà — elle gouvernait les
+// justifications et les horaires — mais pas les heures elles-mêmes, qui
+// sont pourtant ce qu'un récapitulatif engage.
+//
+// TROIS GESTES SONT CONCERNÉS, et ils passent tous par cet écran, qui est
+// leur seul appelant dans tout le module :
+//   supprimer   retire des heures d'un mois clos
+//   restaurer   lui en rajoute
+//   corriger    en déplace — ET IL PORTE DEUX DATES, celle qu'a le pointage
+//               et celle qu'on lui donne. Ne contrôler que l'une laisse
+//               l'autre porte ouverte : on sortirait un pointage d'un mois
+//               clos, ou on en ferait entrer un.
+//
+// CE QUI N'EST PAS CONCERNÉ, et c'est pourquoi la règle est ici et non dans
+// la classe : create() écrit toujours dol_now(), checkRetard() marque la
+// ligne qu'il vient de créer, mais createSortieManquante() et
+// leverSortieManquante() acceptent une DATE EN PARAMÈTRE. Une règle posée
+// dans la classe bloquerait le contrôle du soir s'il tournait en retard —
+// après une panne, c'est-à-dire quand il sert le plus — et interdirait tout
+// rattrapage futur. Le geste humain est dans l'écran, la règle y reste.
+//
+// LA DÉROGATION N'EST PAS UNE BARRIÈRE, ET IL FAUT L'ÉCRIRE COMME TELLE.
+// Les six comptes actifs de l'instance sont administrateurs : les quatre
+// personnes de CM Services qui atteignent cet écran peuvent toutes forcer.
+// Personne n'est au-dessus d'elles pour les arrêter. Ce qui protège, c'est
+// donc le message — qui doit nommer le mois, sa date de fermeture et le sens
+// du mouvement — et la trace, qui est définitive.
+// ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Date effective d'un pointage, pour la règle du mois clos.
+ *
+ * Une anomalie SORTIE_MANQUANTE n'a pas d'horodatage : l'événement n'a pas
+ * eu lieu. Elle se rattache à sa journée par date_creation, comme dans le
+ * compteur d'anomalies et dans la requête de cette liste. Sans ce repli,
+ * dolipointage_mois_ouvert('') renvoie faux et l'on bloquerait une anomalie
+ * du jour même.
+ *
+ * @param  DoliDB $db       Base
+ * @param  int    $id_event ID du pointage
+ * @return string|null      'Y-m-d', ou null si le pointage est introuvable
+ */
+function dp411_date_evenement($db, $id_event)
+{
+    global $conf;
+
+    $res = $db->query("SELECT pointage_dt, date_creation"
+        . " FROM " . MAIN_DB_PREFIX . "dolipointage_events"
+        . " WHERE rowid = " . (int) $id_event
+        . " AND entity = " . (int) $conf->entity);
+    if (!$res || $db->num_rows($res) === 0) {
+        return null;
+    }
+    $o = $db->fetch_object($res);
+    $db->free($res);
+
+    $dt = !empty($o->pointage_dt) ? $o->pointage_dt : $o->date_creation;
+    $dt = substr((string) $dt, 0, 10);
+
+    return ($dt === '') ? null : $dt;
+}
+
+/**
+ * Le mois d'une date, et le jour où il s'est fermé.
+ *
+ * Un mois M se ferme le (grâce + 1) du mois suivant : avec cinq jours de
+ * grâce, juillet est clos le 6 août. Le message le dit, parce que « ce mois
+ * est clos » sans date laisse croire à une règle arbitraire.
+ *
+ * @param  string $date 'Y-m-d'
+ * @return array        ['mois' => 'juillet 2026', 'ferme' => '06/08/2026']
+ */
+function dp411_mois_clos_texte($date)
+{
+    $ts    = strtotime(substr((string) $date, 0, 7) . '-01');
+    $grace = getDolGlobalInt('DOLIPOINTAGE_HSUP_JOURS_GRACE', 5);
+
+    return [
+        'mois'  => dol_print_date($ts, '%B %Y'),
+        'ferme' => dol_print_date(strtotime('+1 month +' . (int) $grace . ' day', $ts), 'day'),
+    ];
+}
+
+/**
+ * La trace d'une dérogation, ajoutée au motif que l'utilisateur a écrit.
+ *
+ * Aucune colonne nouvelle : elle vit sur la ligne qu'elle concerne, la liste
+ * l'affiche déjà, et elle part dans les exports et les sauvegardes — ce
+ * qu'un fichier de journal ne ferait pas, d'autant que dol_syslog() n'écrit
+ * rien sur cette instance (voir 4.29). En majuscules pour se voir dans une
+ * colonne de texte libre.
+ *
+ * @param  string $motif Motif saisi
+ * @param  string $date  Date du pointage concerné
+ * @return string        Motif enrichi
+ */
+function dp411_trace_derogation($motif, $date)
+{
+    global $user;
+
+    $m = dp411_mois_clos_texte($date);
+
+    return trim($motif) . ' — DÉROGATION MOIS CLOS (' . $m['mois'] . ') — '
+        . trim($user->firstname . ' ' . $user->lastname) . ', '
+        . dol_print_date(dol_now(), 'dayhour');
+}
+
+// ─────────────────────────────────────────────────────────────────────
 // TRAITEMENT — Correction manuelle
 // ─────────────────────────────────────────────────────────────────────
 if ($action === 'corriger' && $user->hasRight('dolipointage', 'corriger')) {
@@ -34,14 +146,52 @@ if ($action === 'corriger' && $user->hasRight('dolipointage', 'corriger')) {
     } elseif (empty($nouvelle_dt)) {
         setEventMessages('La date/heure est obligatoire.', null, 'errors');
     } else {
-        $pointageEvent = new DolipointageEvent($db);
         // Conversion datetime-local → format BDD
         $nouvelle_dt_sql = str_replace('T', ' ', $nouvelle_dt) . ':00';
-        $result = $pointageEvent->corriger($eventid, $nouveau_type, $nouvelle_dt_sql, $motif, $user->id);
-        if ($result > 0) {
-            setEventMessages('Correction enregistrée avec succès (événement #' . $result . ').', null, 'mesgs');
+
+        // LES DEUX DATES, pas seulement la nouvelle : celle qu'a le pointage
+        // et celle qu'on lui donne. Ne contrôler que l'une permettrait de
+        // sortir un pointage d'un mois clos, ou d'en faire entrer un.
+        $d_actuelle = dp411_date_evenement($db, $eventid);
+        $d_nouvelle = substr($nouvelle_dt_sql, 0, 10);
+        $deroge     = ((int) GETPOST('deroger', 'int') === 1);
+
+        $clos = [];
+        if ($d_actuelle !== null && !dolipointage_mois_ouvert($d_actuelle)) {
+            $clos[] = $d_actuelle;
+        }
+        if (!dolipointage_mois_ouvert($d_nouvelle)
+            && substr($d_nouvelle, 0, 7) !== substr((string) $d_actuelle, 0, 7)) {
+            $clos[] = $d_nouvelle;
+        }
+
+        if (!empty($clos) && !$deroge) {
+            $m   = dp411_mois_clos_texte($clos[0]);
+            $msg = 'Cette correction touche un mois clos — ' . $m['mois']
+                 . ', fermé depuis le ' . $m['ferme'] . '.';
+            if ($d_actuelle !== null && substr($d_nouvelle, 0, 7) !== substr($d_actuelle, 0, 7)) {
+                $ma = dp411_mois_clos_texte($d_actuelle);
+                $mn = dp411_mois_clos_texte($d_nouvelle);
+                $msg .= ' Elle déplace ce pointage de ' . $ma['mois'] . ' vers ' . $mn['mois']
+                      . ' : les deux récapitulatifs changeront.';
+            } else {
+                $msg .= ' Le récapitulatif de ce mois changera immédiatement —'
+                      . ' s\'il a été imprimé ou signé, il cessera d\'être exact.';
+            }
+            $msg .= ' Cochez « Corriger quand même » pour le faire : votre nom et la date'
+                  . ' seront inscrits dans le motif, de façon définitive.';
+            setEventMessages($msg, null, 'errors');
         } else {
-            setEventMessages('Erreur : ' . $pointageEvent->error, null, 'errors');
+            if (!empty($clos)) {
+                $motif = dp411_trace_derogation($motif, $clos[0]);
+            }
+            $pointageEvent = new DolipointageEvent($db);
+            $result = $pointageEvent->corriger($eventid, $nouveau_type, $nouvelle_dt_sql, $motif, $user->id);
+            if ($result > 0) {
+                setEventMessages('Correction enregistrée avec succès (événement #' . $result . ').', null, 'mesgs');
+            } else {
+                setEventMessages('Erreur : ' . $pointageEvent->error, null, 'errors');
+            }
         }
     }
     header('Location: ' . $_SERVER['PHP_SELF'] . '?filter_user=' . GETPOST('filter_user', 'int')
@@ -55,13 +205,31 @@ if ($action === 'corriger' && $user->hasRight('dolipointage', 'corriger')) {
 // La ligne n'est jamais effacée de la base : elle reste affichée barrée.
 // ─────────────────────────────────────────────────────────────────────
 if ($action === 'supprimer' && $user->hasRight('dolipointage', 'corriger')) {
-    $motif = GETPOST('motif_suppression', 'alphanohtml');
+    $motif  = GETPOST('motif_suppression', 'alphanohtml');
+    $date_e = dp411_date_evenement($db, $eventid);
+    $deroge = ((int) GETPOST('deroger', 'int') === 1);
 
-    $pointageEvent = new DolipointageEvent($db);
-    if ($pointageEvent->supprimer($eventid, $motif, $user->id) > 0) {
-        setEventMessages('Pointage supprimé. Il reste consultable, barré, dans la liste.', null, 'mesgs');
+    if ($date_e !== null && !dolipointage_mois_ouvert($date_e) && !$deroge) {
+        $m = dp411_mois_clos_texte($date_e);
+        setEventMessages(
+            $m['mois'] . ' est clos depuis le ' . $m['ferme'] . '.'
+            . ' Supprimer ce pointage retirera des heures d\'un mois déjà arrêté, et le'
+            . ' récapitulatif changera immédiatement — s\'il a été imprimé ou signé, il'
+            . ' cessera d\'être exact.'
+            . ' Cochez « Supprimer quand même » pour le faire : votre nom et la date seront'
+            . ' inscrits dans le motif, de façon définitive.',
+            null, 'errors'
+        );
     } else {
-        setEventMessages('Erreur : ' . $pointageEvent->error, null, 'errors');
+        if ($date_e !== null && !dolipointage_mois_ouvert($date_e)) {
+            $motif = dp411_trace_derogation($motif, $date_e);
+        }
+        $pointageEvent = new DolipointageEvent($db);
+        if ($pointageEvent->supprimer($eventid, $motif, $user->id) > 0) {
+            setEventMessages('Pointage supprimé. Il reste consultable, barré, dans la liste.', null, 'mesgs');
+        } else {
+            setEventMessages('Erreur : ' . $pointageEvent->error, null, 'errors');
+        }
     }
 
     header('Location: ' . $_SERVER['PHP_SELF'] . '?filter_user=' . GETPOST('filter_user', 'int')
@@ -74,11 +242,32 @@ if ($action === 'supprimer' && $user->hasRight('dolipointage', 'corriger')) {
 // TRAITEMENT — Restauration d'un pointage supprimé
 // ─────────────────────────────────────────────────────────────────────
 if ($action === 'restaurer' && $user->hasRight('dolipointage', 'corriger')) {
-    $pointageEvent = new DolipointageEvent($db);
-    if ($pointageEvent->restaurer($eventid, $user->id) > 0) {
-        setEventMessages('Pointage restauré : il compte de nouveau.', null, 'mesgs');
+    $motif  = GETPOST('motif_restauration', 'alphanohtml');
+    $date_e = dp411_date_evenement($db, $eventid);
+    $deroge = ((int) GETPOST('deroger', 'int') === 1);
+    $clos   = ($date_e !== null && !dolipointage_mois_ouvert($date_e));
+
+    // Sur un mois clos, LE MOTIF EST OBLIGATOIRE — arbitrage du chef de
+    // projet, 03/09/2026 : c'est le seul des trois gestes qui ajoute des
+    // heures, et le seul qui n'en demandait aucun.
+    if ($clos && (!$deroge || trim($motif) === '')) {
+        $m = dp411_mois_clos_texte($date_e);
+        setEventMessages(
+            $m['mois'] . ' est clos depuis le ' . $m['ferme'] . '.'
+            . ' Restaurer ce pointage AJOUTERA des heures à un mois déjà arrêté.'
+            . ' Un motif est obligatoire dans ce cas — il restera attaché à ce pointage.',
+            null, 'errors'
+        );
     } else {
-        setEventMessages('Erreur : ' . $pointageEvent->error, null, 'errors');
+        $note = $clos
+            ? dp411_trace_derogation('RESTAURÉ — ' . $motif, $date_e)
+            : null;
+        $pointageEvent = new DolipointageEvent($db);
+        if ($pointageEvent->restaurer($eventid, $user->id, $note) > 0) {
+            setEventMessages('Pointage restauré : il compte de nouveau.', null, 'mesgs');
+        } else {
+            setEventMessages('Erreur : ' . $pointageEvent->error, null, 'errors');
+        }
     }
 
     header('Location: ' . $_SERVER['PHP_SELF'] . '?filter_user=' . GETPOST('filter_user', 'int')
@@ -432,16 +621,35 @@ print '</td>';
         // IP
         print '<td class="center"><small class="opacitymedium">' . dol_escape_htmltag($ev->ip_address ?: '—') . '</small></td>';
 
+        // Le mois de CE pointage est-il clos ? Pure arithmétique de dates,
+        // aucune requête : tenable même sur les 3 000 lignes du plafond.
+        $ymd_ev   = substr((string) (!empty($ev->pointage_dt) ? $ev->pointage_dt : $ev->date_creation), 0, 10);
+        $ev_clos  = ($ymd_ev !== '' && !dolipointage_mois_ouvert($ymd_ev));
+        $ev_ctx   = 'null';
+        if ($ev_clos) {
+            $mc = dp411_mois_clos_texte($ymd_ev);
+            $ev_ctx = '{mois:\'' . dol_escape_js($mc['mois']) . '\',ferme:\'' . dol_escape_js($mc['ferme']) . '\'}';
+        }
+
         // Actions
         print '<td class="center">';
         if ($ev->deleted && $user->hasRight('dolipointage', 'corriger')) {
-            print '<a href="?action=restaurer&token=' . newToken() . '&eventid=' . (int) $ev->rowid
-                . '&filter_user=' . (int) $filter_user
-                . '&filter_scope=' . dol_escape_htmltag($filter_scope)
-                . '&filter_date=' . dol_escape_htmltag($filter_date) . '"'
-                . ' class="butAction" style="font-size:12px;padding:4px 8px;"'
-                . ' onclick="return confirm(\'Restaurer ce pointage ? Il comptera de nouveau dans les heures.\');">'
-                . 'Restaurer</a>';
+            if ($ev_clos) {
+                // Mois clos : la restauration passe par une fenêtre, parce
+                // qu'elle exige un motif — c'est le seul des trois gestes qui
+                // AJOUTE des heures, et il n'en demandait aucun.
+                print '<a href="#" class="butAction" style="font-size:12px;padding:4px 8px;"'
+                    . ' onclick="openRestauration(' . (int) $ev->rowid . ',\'' . dol_escape_js($nom) . '\','
+                    . $ev_ctx . '); return false;">Restaurer</a>';
+            } else {
+                print '<a href="?action=restaurer&token=' . newToken() . '&eventid=' . (int) $ev->rowid
+                    . '&filter_user=' . (int) $filter_user
+                    . '&filter_scope=' . dol_escape_htmltag($filter_scope)
+                    . '&filter_date=' . dol_escape_htmltag($filter_date) . '"'
+                    . ' class="butAction" style="font-size:12px;padding:4px 8px;"'
+                    . ' onclick="return confirm(\'Restaurer ce pointage ? Il comptera de nouveau dans les heures.\');">'
+                    . 'Restaurer</a>';
+            }
         }
         if (!$ev->deleted && !$ev->corrected && $user->hasRight('dolipointage', 'corriger')) {
             print '<a href="#" class="butAction" style="font-size:12px;padding:4px 8px;"'
@@ -452,19 +660,33 @@ print '</td>';
                 . ' onclick="openCorrection(' . $ev->rowid . ',\''
                 . dol_escape_js(dol_print_date($ts, '%Y-%m-%d') . 'T' . dol_print_date($ts, '%H:%M')) . '\','
                 . '\'' . $ev->type_pointage . '\','
-                . '\'' . dol_escape_js($nom) . '\'); return false;">'
+                . '\'' . dol_escape_js($nom) . '\',' . $ev_ctx . '); return false;">'
                 . 'Corriger</a>';
             print '<a href="#" class="butActionDelete" style="font-size:12px;padding:4px 8px;margin-left:4px;"'
                 . ' onclick="openSuppression(' . (int) $ev->rowid . ',\'' . dol_escape_js($nom) . '\','
-                . '\'' . dol_escape_js(empty($ev->pointage_dt) ? '—' : dol_print_date($ts, 'hour')) . '\'); return false;">'
+                . '\'' . dol_escape_js(empty($ev->pointage_dt) ? '—' : dol_print_date($ts, 'hour')) . '\','
+                . $ev_ctx . '); return false;">'
                 . 'Supprimer</a>';
         }
-        if ($ev->deleted && $ev->deletion_note) {
-            print '<span class="opacitymedium" style="font-size:11px;display:block;margin-top:2px;">'
+        // La note s'affiche dès qu'elle existe, supprimée ou non : depuis le
+        // 4.11, une restauration en dérogation y écrit son histoire, et la
+        // ligne n'est alors plus supprimée.
+        // LA NOTE COMPLÈTE EN INFOBULLE, et pas seulement ses 40 premiers
+        // caractères. La trace d'une dérogation est ajoutée À LA FIN du
+        // motif — « … — DÉROGATION MOIS CLOS (Juillet 2026) — Prénom Nom,
+        // 03/09/2026 21:14 » — donc la troncature coupait exactement la
+        // partie qui compte. Relevé à la recette du 4.11 : la trace était
+        // écrite en base et illisible à l'écran, ce qui revient à ne pas
+        // l'avoir. Le texte visible reste court pour la mise en page ; le
+        // titre porte l'intégralité.
+        if ($ev->deletion_note) {
+            print '<span class="opacitymedium" style="font-size:11px;display:block;margin-top:2px;"'
+                . ' title="' . dol_escape_htmltag($ev->deletion_note) . '">'
                 . dol_escape_htmltag(dol_trunc($ev->deletion_note, 40)) . '</span>';
         }
         if ($ev->corrected && $ev->correction_note) {
-            print '<span class="opacitymedium" style="font-size:11px;display:block;margin-top:2px;">'
+            print '<span class="opacitymedium" style="font-size:11px;display:block;margin-top:2px;"'
+                . ' title="' . dol_escape_htmltag($ev->correction_note) . '">'
                 . dol_escape_htmltag(substr($ev->correction_note, 0, 40)) . (strlen($ev->correction_note) > 40 ? '…' : '')
                 . '</span>';
         }
@@ -512,6 +734,17 @@ print '<input type="text" name="motif" id="modal-motif" class="flat minwidth200"
 print '</td></tr>';
 
 print '</table>';
+
+// Avertissement de mois clos — masqué tant que la ligne visée n'en relève pas
+print '<div id="corr-clos" style="display:none;margin-top:14px;padding:12px 14px;border-radius:8px;'
+    . 'background:#fdf3f2;border:1px solid #e6b3ad;font-size:13px;line-height:1.55;color:#7a2018;">';
+print '<div id="corr-clos-txt"></div>';
+print '<label style="display:block;margin-top:10px;font-weight:600;">'
+    . '<input type="checkbox" name="deroger" value="1" id="corr-deroger"> Corriger quand même</label>';
+print '<div style="margin-top:4px;font-size:12px;opacity:.85;">'
+    . 'Votre nom et la date seront inscrits dans le motif, de façon définitive.</div>';
+print '</div>';
+
 print '<br>';
 print '<div style="text-align:right;">';
 print '<button type="button" onclick="closeCorrection()" class="button button-cancel" style="margin-right:8px;">Annuler</button>';
@@ -544,6 +777,16 @@ print '<input type="text" name="motif_suppression" id="suppr-motif" class="flat 
     . ' placeholder="Ex: badge testé, doublon, pointage d\'essai…" maxlength="500">';
 print '</td></tr>';
 print '</table>';
+
+print '<div id="suppr-clos" style="display:none;margin-top:14px;padding:12px 14px;border-radius:8px;'
+    . 'background:#fdf3f2;border:1px solid #e6b3ad;font-size:13px;line-height:1.55;color:#7a2018;">';
+print '<div id="suppr-clos-txt"></div>';
+print '<label style="display:block;margin-top:10px;font-weight:600;">'
+    . '<input type="checkbox" name="deroger" value="1" id="suppr-deroger"> Supprimer quand même</label>';
+print '<div style="margin-top:4px;font-size:12px;opacity:.85;">'
+    . 'Votre nom et la date seront inscrits dans le motif, de façon définitive.</div>';
+print '</div>';
+
 print '<br>';
 print '<div style="text-align:right;">';
 print '<button type="button" onclick="closeSuppression()" class="button button-cancel" style="margin-right:8px;">Annuler</button>';
@@ -553,19 +796,101 @@ print '</form>';
 print '</div>';
 print '</div>';
 
+// ── Modal de restauration — MOIS CLOS UNIQUEMENT ──────────────────────
+// Sur un mois ouvert, restaurer reste un simple lien : c'est l'annulation
+// d'une erreur. Sur un mois clos, c'est l'ajout d'heures à une période déjà
+// arrêtée, et le motif devient obligatoire.
+print '<div id="modal-restauration" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;'
+    . 'background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center;">';
+print '<div style="background:#fff;border-radius:16px;padding:28px;max-width:460px;width:90%;margin:20px;">';
+print '<h3 id="rest-title" style="margin-bottom:8px;color:#7a2018;">Restaurer un pointage</h3>';
+
+print '<form id="formRestauration" method="POST" action="' . $_SERVER['PHP_SELF'] . '">';
+print '<input type="hidden" name="token"        value="' . newToken() . '">';
+print '<input type="hidden" name="action"       value="restaurer">';
+print '<input type="hidden" name="eventid"      id="rest-eventid" value="">';
+print '<input type="hidden" name="deroger"      value="1">';
+print '<input type="hidden" name="filter_user"  value="' . (int) $filter_user . '">';
+print '<input type="hidden" name="filter_date"  value="' . dol_escape_htmltag($filter_date) . '">';
+print '<input type="hidden" name="filter_scope" value="' . dol_escape_htmltag($filter_scope) . '">';
+
+print '<div style="margin-bottom:14px;padding:12px 14px;border-radius:8px;'
+    . 'background:#fdf3f2;border:1px solid #e6b3ad;font-size:13px;line-height:1.55;color:#7a2018;">';
+print '<div id="rest-clos-txt"></div>';
+print '</div>';
+
+print '<table class="border centpercent">';
+print '<tr><td style="width:40%"><b>Motif <span style="color:red">*</span></b></td><td>';
+print '<input type="text" name="motif_restauration" id="rest-motif" class="flat minwidth200"'
+    . ' placeholder="Ex: supprimé par erreur, heures réellement travaillées…" maxlength="500">';
+print '</td></tr>';
+print '</table>';
+print '<div style="margin-top:6px;font-size:12px;color:#666;">'
+    . 'Ce motif, votre nom et la date resteront attachés à ce pointage.</div>';
+
+print '<br>';
+print '<div style="text-align:right;">';
+print '<button type="button" onclick="closeRestauration()" class="button button-cancel" style="margin-right:8px;">Annuler</button>';
+print '<button type="submit" class="button button-save" onclick="return checkMotifRestauration()">Restaurer quand même</button>';
+print '</div>';
+print '</form>';
+print '</div>';
+print '</div>';
+
 llxFooter();
 $db->close();
 ?>
 <script>
-function openCorrection(id, date, type, nom) {
+// Contexte « mois clos » de la ligne visée, ou null. Il vient du serveur,
+// qui seul connaît la règle et le délai de grâce.
+var dpClos = null;
+
+// Le mois d'une date saisie dans le formulaire, pour dire à l'utilisateur
+// qu'il déplace le pointage d'un mois vers un autre — la correction porte
+// deux dates, et c'est le piège du 4.11.
+var DP_MOIS = ['janvier','février','mars','avril','mai','juin','juillet',
+               'août','septembre','octobre','novembre','décembre'];
+function dpMoisDe(v) {
+    if (!v || v.length < 7) return null;
+    var a = parseInt(v.substr(0, 4), 10), m = parseInt(v.substr(5, 2), 10);
+    if (!a || !m) return null;
+    return DP_MOIS[m - 1] + ' ' + a;
+}
+function dpRafraichirCorr() {
+    if (!dpClos) return;
+    var t = dpClos.mois + ' est clos depuis le ' + dpClos.ferme + '. ';
+    var actuel = dpClos.mois;
+    var vise   = dpMoisDe(document.getElementById('modal-dt').value);
+    // Comparaison insensible à la casse : le serveur écrit « Juillet 2026 »
+    // — dol_print_date('%B') capitalise selon la locale — et ce script écrit
+    // « juillet 2026 ». Comparées telles quelles, elles diffèrent toujours,
+    // et la fenêtre annonçait un déplacement « de Juillet 2026 vers juillet
+    // 2026 », donc deux récapitulatifs là où il n'y en a qu'un. Relevé à la
+    // recette du 03/09/2026 : le serveur, lui, compare les dates ISO et
+    // refusait avec le bon texte.
+    if (vise && vise.toLowerCase() !== actuel.toLowerCase()) {
+        t += 'Cette correction déplace le pointage de ' + actuel + ' vers ' + vise
+           + ' : les deux récapitulatifs changeront.';
+    } else {
+        t += 'Le récapitulatif de ce mois changera immédiatement — s\'il a été imprimé '
+           + 'ou signé, il cessera d\'être exact.';
+    }
+    document.getElementById('corr-clos-txt').textContent = t;
+}
+
+function openCorrection(id, date, type, nom, clos) {
     document.getElementById('modal-eventid').value = id;
     document.getElementById('modal-title').textContent = 'Corriger le pointage de ' + nom;
     document.getElementById('modal-type').value = type;
+    dpClos = clos || null;
+    document.getElementById('corr-clos').style.display = dpClos ? 'block' : 'none';
+    document.getElementById('corr-deroger').checked = false;
     // Horodatage du pointage corrigé, transmis complet par le serveur. Ne
     // JAMAIS y substituer l'heure du navigateur : corriger un motif se ferait
     // alors au prix d'un déplacement silencieux du pointage.
     document.getElementById('modal-dt').value = date;
     document.getElementById('modal-motif').value = '';
+    dpRafraichirCorr();
     var modal = document.getElementById('modal-correction');
     modal.style.display = 'flex';
     setTimeout(function(){ document.getElementById('modal-motif').focus(); }, 100);
@@ -585,13 +910,44 @@ document.getElementById('modal-correction').addEventListener('click', function(e
     if (e.target === this) closeCorrection();
 });
 
-function openSuppression(id, nom, heure) {
+function openSuppression(id, nom, heure, clos) {
     document.getElementById('suppr-eventid').value = id;
     document.getElementById('suppr-title').textContent = 'Supprimer le pointage de ' + nom + ' (' + heure + ')';
     document.getElementById('suppr-motif').value = '';
+    document.getElementById('suppr-deroger').checked = false;
+    document.getElementById('suppr-clos').style.display = clos ? 'block' : 'none';
+    if (clos) {
+        document.getElementById('suppr-clos-txt').textContent =
+            clos.mois + ' est clos depuis le ' + clos.ferme + '. '
+            + 'Supprimer ce pointage retirera des heures d\'un mois déjà arrêté, et le '
+            + 'récapitulatif changera immédiatement — s\'il a été imprimé ou signé, il '
+            + 'cessera d\'être exact.';
+    }
     var modal = document.getElementById('modal-suppression');
     modal.style.display = 'flex';
     setTimeout(function(){ document.getElementById('suppr-motif').focus(); }, 100);
+}
+
+function openRestauration(id, nom, clos) {
+    document.getElementById('rest-eventid').value = id;
+    document.getElementById('rest-title').textContent = 'Restaurer le pointage de ' + nom;
+    document.getElementById('rest-motif').value = '';
+    document.getElementById('rest-clos-txt').textContent =
+        clos.mois + ' est clos depuis le ' + clos.ferme + '. '
+        + 'Restaurer ce pointage AJOUTERA des heures à un mois déjà arrêté.';
+    var modal = document.getElementById('modal-restauration');
+    modal.style.display = 'flex';
+    setTimeout(function(){ document.getElementById('rest-motif').focus(); }, 100);
+}
+function closeRestauration() {
+    document.getElementById('modal-restauration').style.display = 'none';
+}
+function checkMotifRestauration() {
+    if (!document.getElementById('rest-motif').value.trim()) {
+        alert('Le motif est obligatoire : ce pointage ajoutera des heures à un mois déjà arrêté.');
+        return false;
+    }
+    return true;
 }
 function closeSuppression() {
     document.getElementById('modal-suppression').style.display = 'none';
@@ -606,4 +962,11 @@ function checkMotifSuppression() {
 document.getElementById('modal-suppression').addEventListener('click', function(e) {
     if (e.target === this) closeSuppression();
 });
+document.getElementById('modal-restauration').addEventListener('click', function(e) {
+    if (e.target === this) closeRestauration();
+});
+// L'avertissement suit la date saisie : changer le mois cible change ce que
+// l'utilisateur lit, pendant qu'il le tape.
+document.getElementById('modal-dt').addEventListener('input', dpRafraichirCorr);
+document.getElementById('modal-dt').addEventListener('change', dpRafraichirCorr);
 </script>

@@ -435,14 +435,30 @@ class DolipointageEvent
     /**
      * Annule la suppression d'un pointage.
      *
-     * Les traces de la suppression sont effacées : c'est l'annulation d'une
-     * erreur, pas un événement à conserver.
+     * Sur un mois ouvert, les traces de la suppression sont effacées : c'est
+     * l'annulation d'une erreur, pas un événement à conserver.
      *
-     * @param  int $id_event ID du pointage
-     * @param  int $user_id  Auteur de la restauration (non stocké)
-     * @return int           1 si OK, -1 sinon ($this->error renseigné)
+     * SUR UN MOIS CLOS, C'EST L'INVERSE — et $note porte alors l'histoire.
+     *
+     * Cette méthode remettait deleted_dt, fk_deleted_by ET deletion_note à
+     * NULL sans condition : après restauration il ne restait RIEN, ni
+     * l'auteur, ni la date, ni la raison, ni le souvenir de la suppression.
+     * C'était le geste le moins tracé du module, alors que c'est le seul qui
+     * AJOUTE des heures à un mois déjà arrêté, et le seul qui ne demandait
+     * aucun motif.
+     *
+     * Quand une note est fournie — obligatoire en dérogation sur un mois
+     * clos, voir list.php — elle est écrite dans deletion_note, qui devient
+     * l'histoire de la ligne plutôt que le seul motif de sa suppression. La
+     * liste l'affiche dès qu'elle n'est pas vide, que la ligne soit
+     * supprimée ou non.
+     *
+     * @param  int         $id_event ID du pointage
+     * @param  int         $user_id  Auteur de la restauration
+     * @param  string|null $note     Histoire à conserver, ou null pour effacer
+     * @return int                   1 si OK, -1 sinon ($this->error renseigné)
      */
-    public function restaurer($id_event, $user_id = 0)
+    public function restaurer($id_event, $user_id = 0, $note = null)
     {
         global $conf;
 
@@ -452,7 +468,10 @@ class DolipointageEvent
         }
 
         $sql = "UPDATE " . MAIN_DB_PREFIX . "dolipointage_events"
-            . " SET deleted = 0, deleted_dt = NULL, fk_deleted_by = NULL, deletion_note = NULL"
+            . " SET deleted = 0, deleted_dt = NULL, fk_deleted_by = NULL,"
+            . " deletion_note = " . ($note === null || $note === ''
+                ? "NULL"
+                : "'" . $this->db->escape(dol_trunc($note, 500, 'right', 'UTF-8', 1)) . "'")
             . " WHERE rowid = " . (int) $id_event
             . " AND entity = " . (int) $conf->entity
             . " AND deleted = 1";

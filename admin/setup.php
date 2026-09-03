@@ -360,7 +360,13 @@ print '</tr>';
 print '<tr class="oddeven">';
 print '<td>Délai après la fin du mois</td>';
 print '<td><input type="number" name="DOLIPOINTAGE_HSUP_JOURS_GRACE" class="flat" value="' . $hsup_grace . '" min="0" max="31" style="width:80px"> jours</td>';
-print '<td class="opacitymedium">Le mois précédent reste justifiable jusqu\'à ce jour du mois courant. '
+// Ce réglage gouverne TROIS choses depuis le 4.11, et n'en nommait qu'une :
+// justifier un dépassement, mais aussi supprimer, corriger ou restaurer un
+// pointage. Une seule règle, trois usages — autant que la phrase le dise.
+print '<td class="opacitymedium">Le mois précédent reste <b>ouvert</b> jusqu\'à ce jour du mois courant. '
+    . 'Passé ce délai il est <b>clos</b> : on n\'y justifie plus un dépassement, et l\'on n\'y '
+    . 'supprime, corrige ni restaure plus un pointage — sauf dérogation, qui laisse sa trace '
+    . 'sur la ligne concernée. '
     . 'À zéro, un dépassement du 31 ne serait justifiable que le 31.</td>';
 print '</tr>';
 

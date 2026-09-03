@@ -132,7 +132,7 @@ if ($action === 'save' && $fk_user_target > 0) {
         //
         // Écrire dans un mois clos change des heures déjà arrêtées — d'où
         // la dérogation, réservée à l'administrateur, avertie et tracée.
-        $deroge = (GETPOST('deroger', 'int') === 1)
+        $deroge = ((int) GETPOST('deroger', 'int') === 1)
             && $user->hasRight('dolipointage', 'administrer');
 
         if (!$error && !dolipointage_mois_ouvert($version_cible) && !$deroge) {
