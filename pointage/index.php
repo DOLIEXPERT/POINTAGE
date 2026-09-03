@@ -223,28 +223,45 @@ $last_pointage = [];
 // l'horaire prévu sur la pastille de présence.
 $last_entree   = [];
 
+// Le statut se lit sur le TYPE DU DERNIER POINTAGE, et rien d'autre.
+//
+// Il se lisait auparavant sur « une entrée ET une sortie dans la journée »,
+// ce qui déclarait parti quiconque avait pris sa pause déjeuner : la sortie
+// du matin suffisait à remplir la condition pour le reste de la journée. Et
+// l'heure affichée était celle du dernier événement quel qu'en fût le type,
+// si bien que le libellé collait le mot « Sorti » sur l'heure d'une ENTRÉE
+// d'après-midi.
+//
+// Relevé le 03/09/2026 : trois salariés en atelier annoncés « Sorti à
+// 13h52 », et un compteur « En atelier (0) ». Le défaut existait depuis la
+// mise en service et se manifestait chaque après-midi, du retour de pause à
+// la sortie du soir. Il n'est resté invisible que parce qu'on regardait
+// l'écran après 18h, quand le libellé redevenait juste par accident.
 foreach ($employees as $emp) {
-    $uid     = (int)$emp->rowid;
-    $evs     = $all_events[$uid][$today_ymd] ?? [];
-    $has_in  = false;
-    $has_out = false;
-    $last_ts = null;
+    $uid       = (int)$emp->rowid;
+    $evs       = $all_events[$uid][$today_ymd] ?? [];
+    $last_ts   = null;
+    $last_type = null;
     foreach ($evs as $ev) {
-        if ($ev->type_pointage === 'IN')  {
-            $has_in  = true;
-            $last_ts = $db->jdate($ev->pointage_dt);
-            $last_entree[$uid] = ['ts' => $last_ts, 'section' => $ev->section];
+        $ts = $db->jdate($ev->pointage_dt);
+        if ($last_ts === null || $ts >= $last_ts) {
+            $last_ts   = $ts;
+            $last_type = $ev->type_pointage;
         }
-        if ($ev->type_pointage === 'OUT') { $has_out = true; $last_ts = $db->jdate($ev->pointage_dt); }
+        // Dernière ENTRÉE de la journée : sert à l'écart affiché sur la
+        // pastille, et ne retient donc que les entrées.
+        if ($ev->type_pointage === 'IN') {
+            $last_entree[$uid] = ['ts' => $ts, 'section' => $ev->section];
+        }
     }
-    if ($has_in && $has_out) $today_status[$uid] = 'sorti';
-    elseif ($has_in)          $today_status[$uid] = 'present';
-    else                      $today_status[$uid] = 'absent';
+    if ($last_type === 'IN')      $today_status[$uid] = 'present';
+    elseif ($last_type === 'OUT') $today_status[$uid] = 'parti';
+    else                          $today_status[$uid] = 'absent';
     $last_pointage[$uid] = $last_ts;
 }
 
 $nb_presents_today = count(array_filter($today_status, fn($s) => $s === 'present'));
-$nb_sortis_today   = count(array_filter($today_status, fn($s) => $s === 'sorti'));
+$nb_partis_today   = count(array_filter($today_status, fn($s) => $s === 'parti'));
 $nb_absents_today  = count(array_filter($today_status, fn($s) => $s === 'absent'));
 
 // ─────────────────────────────────────────────────────────────────────
@@ -670,7 +687,10 @@ print '<div class="dp-divider"></div>';
 print '<div class="dp-section">Présence aujourd\'hui — '.dol_print_date(dol_now(),'day').'</div>';
 print '<div class="dp-legend">';
 print '<div class="dp-leg-item"><span class="dp-dot dp-dot-green"></span>En atelier ('.$nb_presents_today.')</div>';
-print '<div class="dp-leg-item"><span class="dp-dot dp-dot-blue"></span>Sorti ('.$nb_sortis_today.')</div>';
+// « Parti » et non « Sorti » : à midi, la personne est partie en pause et
+// reviendra. « Sorti » laisserait entendre que sa journée est finie, ce que
+// le dernier pointage ne dit pas. Choix du chef de projet, 03/09/2026.
+print '<div class="dp-leg-item"><span class="dp-dot dp-dot-blue"></span>Parti ('.$nb_partis_today.')</div>';
 print '<div class="dp-leg-item"><span class="dp-dot dp-dot-gray"></span>Absent ('.$nb_absents_today.')</div>';
 print '</div>';
 
@@ -697,9 +717,9 @@ foreach ($employees as $emp) {
                 $sub .= ' — ' . dolipointage_ecart_label($ecart, false);
             }
         }
-    } elseif ($statut === 'sorti') {
+    } elseif ($statut === 'parti') {
         $dot = 'dp-dot-blue';
-        $sub = 'Sorti'.($last ? ' à '.date('H\hi', $last) : '');
+        $sub = 'Parti'.($last ? ' à '.date('H\hi', $last) : '');
     } else {
         $dot = 'dp-dot-gray';
         $sub = 'Absent';
