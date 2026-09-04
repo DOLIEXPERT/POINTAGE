@@ -360,6 +360,89 @@ if ($action === 'save_perimetre') {
 // « annulée », qui suppose une colonne supplémentaire et donc un cycle
 // d'étalon complet. Voir CONSTATS_SECURITE.md, SEC-18.
 // ─────────────────────────────────────────────────────────────────────
+// SUPPRESSION D'UNE VERSION D'HORAIRES — CONSTAT 4.34
+//
+// L'ecran savait creer une version et en corriger une, pas en supprimer une.
+// Tant qu'il n'y avait qu'un planning par employe la question ne se posait
+// pas ; le versionnement du 5.0 l'a creee.
+//
+// La date de prise d'effet se saisit a la main. Une faute de frappe — 2027 au
+// lieu de 2026, le 15 au lieu du 5 — produit une version parfaitement valide
+// qui appliquera des horaires faux a partir de cette date. L'ecran l'affichait,
+// permettait de la corriger, et ne permettait pas de l'annuler : la seule voie
+// etait une requete en base, que personne chez le client ne sait ecrire et dont
+// une clause WHERE fautive efface l'historique complet d'un employe.
+//
+// UNIQUEMENT SUR UNE VERSION A VENIR. Jamais celle en vigueur, jamais une
+// version remplacee : leurs heures sont calculees, et le passe ne se reecrit
+// pas. Le controle est refait ici et ne se fie pas au bouton — quatre
+// personnes chez le client peuvent atteindre cet ecran, et toutes sont
+// administratrices.
+//
+// AUCUNE TRACE, ET C'EST ASSUME. Les deux traces posees cette semaine ont
+// trouve un support existant : le badge pour le 4.29, le motif obligatoire
+// pour le 4.11. Ici il n'y en a aucun — la ligne est physiquement supprimee,
+// aucune colonne ne l'attend. Un cycle d'etalon sur trois instances pour un
+// evenement qui ne detruit AUCUNE heure calculee serait disproportionne.
+// C'est donc la confirmation qui porte le poids, et elle le dit. Si l'on y
+// revient, ce sera avec SEC-18, dans un cycle commun.
+// ─────────────────────────────────────────────────────────────────────
+if ($action === 'supprimer_version' && $user->hasRight('dolipointage', 'parametrer_employes')) {
+    $version_a_supprimer = trim((string) GETPOST('version', 'alphanohtml'));
+
+    if (!isset($list_users[$fk_user_target])) {
+        setEventMessages('Employé introuvable ou inactif.', null, 'errors');
+    } elseif (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $version_a_supprimer)) {
+        setEventMessages('Version introuvable.', null, 'errors');
+    } else {
+        $v_courante_supp = dolipointage_planning_version_a_la_date(
+            $db, $fk_user_target, dol_print_date(dol_now(), '%Y-%m-%d')
+        );
+
+        // « A venir » se juge sur la version EN VIGUEUR, pas sur la date du
+        // jour : la version en vigueur est la plus recente qui precede
+        // aujourd'hui, donc tout ce qui lui est posterieur commence apres
+        // aujourd'hui et n'a servi a calculer aucune journee.
+        if ($v_courante_supp !== null && $version_a_supprimer <= $v_courante_supp) {
+            setEventMessages('Ces horaires sont en vigueur, ou l\'ont été : ils ont servi à'
+                . ' calculer des journées et ne peuvent pas être supprimés.'
+                . ' Créez une nouvelle version si les horaires doivent changer.', null, 'errors');
+        } elseif ($v_courante_supp === null) {
+            setEventMessages('Ce sont les seuls horaires de cet employé : les supprimer le'
+                . ' ferait retomber sur la durée forfaitaire. Décochez plutôt « concerné par'
+                . ' le pointage » si vous ne voulez plus le suivre.', null, 'errors');
+        } else {
+            $nb = 0;
+            $rc = $db->query("SELECT COUNT(*) as nb FROM " . MAIN_DB_PREFIX . "dolipointage_planning"
+                . " WHERE fk_user = " . (int) $fk_user_target
+                . " AND entity = " . (int) $conf->entity
+                . " AND date_debut = '" . $db->escape($version_a_supprimer) . "'");
+            if ($rc) { $oc = $db->fetch_object($rc); $nb = (int) $oc->nb; $db->free($rc); }
+
+            // La meme clause restreinte que l'enregistrement : fk_user, entity
+            // ET date_debut. Sans le troisieme terme, c'est tout l'historique
+            // de l'employe qui part.
+            $ok = (bool) $db->query("DELETE FROM " . MAIN_DB_PREFIX . "dolipointage_planning"
+                . " WHERE fk_user = " . (int) $fk_user_target
+                . " AND entity = " . (int) $conf->entity
+                . " AND date_debut = '" . $db->escape($version_a_supprimer) . "'");
+
+            if ($ok) {
+                setEventMessages('Horaires programmés pour le '
+                    . dol_print_date(dol_stringtotime($version_a_supprimer), 'day')
+                    . ' supprimés — ' . $nb . ' créneau' . ($nb > 1 ? 'x' : '')
+                    . '. Aucune journée déjà calculée n\'est concernée.', null, 'mesgs');
+            } else {
+                setEventMessages('Erreur lors de la suppression. Rien n\'a été modifié.', null, 'errors');
+            }
+        }
+    }
+
+    header('Location: ' . $_SERVER['PHP_SELF'] . '?fk_user=' . (int) $fk_user_target);
+    exit;
+}
+
+// ─────────────────────────────────────────────────────────────────────
 if ($action === 'supprimer_periode' && $user->hasRight('dolipointage', 'corriger')) {
     $periodeid = GETPOST('periodeid', 'int');
 
@@ -545,6 +628,34 @@ if ($fk_user_target > 0 && isset($list_users[$fk_user_target])) {
             . dol_print_date(dol_stringtotime($v_affichee), 'day') . '</b>';
     }
 
+    // 4.37.b — QUI A SAISI CES HORAIRES, ET QUAND.
+    //
+    // fk_user_maj et date_creation sont ecrits a chaque enregistrement de
+    // version depuis l'origine, et n'etaient relus nulle part. Sur un ecran
+    // qui touche a la paie et que quatre personnes peuvent ouvrir, c'est la
+    // trace qui manquerait le jour ou un horaire est conteste. L'historique
+    // des bascules, lui, affiche son auteur depuis toujours ; le planning ne
+    // l'avait jamais eu.
+    if ($v_affichee !== null) {
+        $res_maj = $db->query("SELECT p.date_creation, u.firstname, u.lastname, u.login"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_planning p"
+            . " LEFT JOIN " . MAIN_DB_PREFIX . "user u ON u.rowid = p.fk_user_maj"
+            . " WHERE p.fk_user = " . (int) $fk_user_target
+            . " AND p.entity = " . (int) $conf->entity
+            . " AND p.date_debut = '" . $db->escape($v_affichee) . "'"
+            . " ORDER BY p.date_creation DESC LIMIT 1");
+        if ($res_maj && $db->num_rows($res_maj) > 0) {
+            $o_maj  = $db->fetch_object($res_maj);
+            $db->free($res_maj);
+            $auteur = trim(($o_maj->firstname ?? '') . ' ' . ($o_maj->lastname ?? ''));
+            if ($auteur === '') { $auteur = $o_maj->login ?? ''; }
+            print '<div style="font-size:12px;color:#777;margin-top:6px">Saisis le '
+                . dol_print_date($db->jdate($o_maj->date_creation), 'dayhour')
+                . ($auteur !== '' ? ' par ' . dol_escape_htmltag($auteur) : '')
+                . '.</div>';
+        }
+    }
+
     if (count($versions) > 1) {
         print '<div style="margin-top:9px;font-size:13px">';
         print '<span class="opacitymedium">Versions : </span>';
@@ -670,6 +781,40 @@ if ($fk_user_target > 0 && isset($list_users[$fk_user_target])) {
                     . 'Modifier ces horaires programmés</button>';
                 print ' <span class="opacitymedium" style="font-size:12px">'
                     . 'ils ne prendront effet qu\'à leur date</span>';
+
+                // 4.34 — SUPPRIMER, ET SEULEMENT ICI.
+                //
+                // Une version à venir n'a servi à calculer aucune journée :
+                // c'est le seul cas où la supprimer ne touche rien de compté.
+                // Le bouton n'existe donc que dans cette branche, et le
+                // traitement refait le contrôle sans se fier à lui.
+                //
+                // La confirmation annonce le nombre de créneaux et dit que la
+                // suppression ne laisse aucune trace : c'est le seul obstacle,
+                // les quatre personnes qui atteignent cet écran étant toutes
+                // administratrices. Voir SEC-18 pour le regroupement des
+                // traces manquantes.
+                $nb_creneaux = 0;
+                $rq = $db->query("SELECT COUNT(*) as nb FROM " . MAIN_DB_PREFIX . "dolipointage_planning"
+                    . " WHERE fk_user = " . (int) $fk_user_target
+                    . " AND entity = " . (int) $conf->entity
+                    . " AND date_debut = '" . $db->escape($v_affichee) . "'");
+                if ($rq) { $oq = $db->fetch_object($rq); $nb_creneaux = (int) $oq->nb; $db->free($rq); }
+
+                $msg_conf = 'Supprimer les horaires programmés pour le '
+                    . dol_print_date(dol_stringtotime($v_affichee), 'day') . ' ?'
+                    . "\n\n" . $nb_creneaux . ' créneau' . ($nb_creneaux > 1 ? 'x' : '')
+                    . ' sur les deux régimes. Ils n\'ont encore servi à calculer aucune'
+                    . ' journée : rien de ce qui est déjà compté ne changera.'
+                    . "\n\n" . 'Cette suppression est définitive et ne laisse aucune trace.';
+
+                print ' <a href="' . dol_escape_htmltag($_SERVER['PHP_SELF'])
+                    . '?action=supprimer_version&token=' . newToken()
+                    . '&fk_user=' . (int) $fk_user_target
+                    . '&version=' . urlencode($v_affichee) . '"'
+                    . ' class="butActionDelete" style="font-size:12px;padding:3px 10px;margin-left:8px"'
+                    . ' onclick="return confirm(\'' . dol_escape_js($msg_conf) . '\');">'
+                    . 'Supprimer ces horaires</a>';
             } elseif ($corrigeable) {
                 print '<button type="submit" name="version_mode" value="corriger" class="button"'
                     . ' onclick="return confirm(\'Corriger les horaires en vigueur réécrit les'

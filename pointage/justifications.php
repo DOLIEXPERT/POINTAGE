@@ -231,6 +231,15 @@ foreach ($cibles as $uid => $nom) {
                     ? (int) $ja['minutes']
                     : (($type === 'HSUP') ? (int) $j['heures_sup'] : (int) $j['retard_minutes']),
                 'fige'     => ($ja !== null),
+                // L'écart TEL QU'IL SE RECALCULE AUJOURD'HUI, à côté de celui
+                // qui a été figé. C'est leur comparaison qui fait le repère du
+                // 5.0 : quand un horaire change, une explication écrite peut se
+                // retrouver à décrire un écart qui n'existe plus. On ne l'efface
+                // pas — on l'étiquette, comme le « ne compte pas » des congés.
+                // Aucun stockage : les deux valeurs sont déjà dans cette portée.
+                'ecart_actuel' => ($type === 'HSUP')
+                    ? (int) $j['heures_sup']
+                    : (int) $j['retard_minutes'],
                 'seuil'    => ($ja !== null)
                     ? (int) $ja['seuil']
                     : (($type === 'HSUP') ? $moteur->seuilHsup($uid) : (int) $j['retard_seuil']),
@@ -289,6 +298,9 @@ tr.jz-ko td{background:#fffbeb}
 .jz-ko-tag{background:#fff3d6;color:#92400e;border-color:#f0d9a8}
 .jz-emp-tag{background:#e8f5ee;color:#1E7A45;border-color:#bfe3cd}
 .jz-resp-tag{background:#eef3fb;color:#1B3A6B;border-color:#ccd9ee}
+/* Le repère du 5.0 : gris, discret, à côté de l'état — il ne remplace pas
+   l'explication, il la situe. Curseur d'aide, le titre porte le détail. */
+.jz-recalc{background:#f1f1f1;color:#555;border-color:#d9d9d9;cursor:help;margin-left:5px}
 .jz-note{font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;
          border-radius:8px;padding:10px 14px;margin-bottom:16px}
 .jz-info{font-size:12px;color:#6b7280;background:#f9fafb;border:1px solid #e5e7eb;
@@ -383,6 +395,35 @@ if (empty($lignes)) {
              : (($l['etat'] === 'employe') ? 'expliqué par l\'intéressé' : 'rapporté par le responsable');
         print '<a href="#" class="jz-tag ' . $cls . '" onclick="jzFil(' . (int) $i . '); return false;">'
             . $lib . '</a>';
+
+        // ── LE REPÈRE DU 5.0 ─────────────────────────────────────────
+        //
+        // Une explication porte sur l'écart tel qu'il était au moment où elle
+        // a été écrite. Si l'horaire de la journée change ensuite, elle décrit
+        // un écart qui n'est plus celui d'aujourd'hui — parfois plus d'écart
+        // du tout.
+        //
+        // On ne l'efface pas : elle a été écrite de bonne foi, et l'effacer
+        // ferait disparaître une pièce du dossier. On l'étiquette, comme le
+        // « ne compte pas » des congés.
+        //
+        // LE TEXTE NE DIT QUE LES DEUX NOMBRES, ET AUCUNE CAUSE. Un horaire
+        // corrigé, un pointage corrigé, un congé ajouté : trois causes
+        // possibles, et rien ici ne permet de trancher entre elles. Écrire
+        // « l'horaire a changé » serait affirmer l'une des trois.
+        if (!empty($l['fige']) && (int) $l['ecart_actuel'] !== (int) $l['ecart']) {
+            $disparu = ((int) $l['ecart_actuel'] === 0);
+            $titre = 'Cette explication porte sur un écart de '
+                . dolipointage_format_duration($l['ecart']) . '. Recalculé aujourd\'hui, '
+                . ($disparu
+                    ? 'cet écart est nul.'
+                    : 'il est de ' . dolipointage_format_duration($l['ecart_actuel']) . '.')
+                . ' L\'explication reste attachée à la journée ; elle ne décrit plus la'
+                . ' situation actuelle.';
+            print ' <span class="jz-tag jz-recalc" title="' . dol_escape_htmltag($titre) . '">'
+                . ($disparu ? 'l\'écart a disparu' : 'écart recalculé') . '</span>';
+        }
+
         print '</td>';
         print '</tr>';
     }

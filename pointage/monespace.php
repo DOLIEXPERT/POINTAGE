@@ -504,9 +504,8 @@ foreach ($recap['days'] as $ymd => $j) {
         }
 
         // Le montant affiché est celui figé s'il existe, sinon celui du moment.
-        $minutes = ($ja !== null)
-            ? (int) $ja['minutes']
-            : (($type === 'HSUP') ? (int) $j['heures_sup'] : (int) $j['retard_minutes']);
+        $ecart_actuel = ($type === 'HSUP') ? (int) $j['heures_sup'] : (int) $j['retard_minutes'];
+        $minutes = ($ja !== null) ? (int) $ja['minutes'] : $ecart_actuel;
 
         $jeu[$cle] = [
             'titre'   => $jours_fr[(int) date('N', strtotime($ymd))] . ' ' . date('d/m/Y', strtotime($ymd)),
@@ -514,6 +513,23 @@ foreach ($recap['days'] as $ymd => $j) {
             'quand'   => $libelles[$type]['quand'],
             'ecart'   => dolipointage_format_duration($minutes),
             'fige'    => ($ja !== null),
+            // LE REPERE DU 5.0, cote salarie.
+            //
+            // L'explication porte sur l'ecart tel qu'il etait quand elle a ete
+            // ecrite. Si l'horaire de la journee change ensuite, elle decrit un
+            // ecart qui n'est plus celui d'aujourd'hui — parfois plus d'ecart
+            // du tout. On ne l'efface pas, on l'etiquette.
+            //
+            // Le texte ne dit QUE les deux nombres : un horaire corrige, un
+            // pointage corrige, un conge ajoute sont trois causes possibles, et
+            // rien ici ne permet de trancher. Nommer une cause serait affirmer
+            // plus qu'on ne sait.
+            'recalc'  => (($ja !== null) && $ecart_actuel !== (int) $ja['minutes'])
+                ? ($ecart_actuel === 0
+                    ? 'Recalculé aujourd\'hui, cet écart est nul.'
+                    : 'Recalculé aujourd\'hui, cet écart est de '
+                        . dolipointage_format_duration($ecart_actuel) . '.')
+                : '',
             // Trois états, et un seul est bloquant.
             //
             //   bloquante   — écart non expliqué sur un mois ouvert : le bouton
@@ -620,7 +636,10 @@ function meFil(cle) {
     document.getElementById('me-titre').textContent = d.titre;
     document.getElementById('me-ecart').innerHTML =
         d.quoi + ' ' + d.quand + ' : <b>' + d.ecart + '</b>'
-        + (d.fige ? ' — figé au moment de votre explication.' : '.');
+        + (d.fige ? ' — figé au moment de votre explication.' : '.')
+        + (d.recalc ? '<div style="margin-top:6px;font-size:12px;color:#666">'
+             + d.recalc + ' Votre explication reste attachée à cette journée ;'
+             + ' elle ne décrit plus la situation actuelle.</div>' : '');
     document.getElementById('me-fil').innerHTML = d.fil || '';
     document.getElementById('me-jour').value = d.jour;
     document.getElementById('me-type').value = d.type;
