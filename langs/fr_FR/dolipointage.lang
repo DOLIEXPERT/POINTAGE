@@ -7,7 +7,10 @@ ModuleDolipointageDescription=Système de pointage QR Code pour ateliers
 # ─── Menus ──────────────────────────────────────────────────────────
 MenuPointageMonEspace=Mon espace
 MenuPointageTableauBord=Tableau de bord
-MenuPointagePlanning=Planning hebdomadaire
+# « Horaires appliqués » fait la paire avec « Plannings prévisionnels » :
+# on saisit dans l'un, on constate dans l'autre. Le nom a changé le 04/09/2026,
+# quand l'écran a cessé d'être hebdomadaire pour porter deux vues.
+MenuPointagePlanning=Horaires appliqués
 MenuPointagePlanningsPrev=Plannings prévisionnels
 MenuPointageConges=Congés & absences justifiées
 MenuPointageJustifications=Retards et dépassements

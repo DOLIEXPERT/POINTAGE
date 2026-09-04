@@ -17,6 +17,32 @@ $langs->loadLangs(['dolipointage@dolipointage']);
 if (!$user->hasRight('dolipointage', 'consulter_tous')) { accessforbidden(); }
 
 // ─────────────────────────────────────────────────────────────────────
+// DEUX VUES, PARCE QUE CE SONT DEUX QUESTIONS — CONSTAT 3.3
+//
+//   Semaine   « qui fait quoi cette semaine » — tous les employés, sept
+//             jours. C'est l'écran d'origine, inchangé.
+//   Employé   « quels horaires Guillaume a-t-il eus en juillet » — un
+//             employé, son mois, les jours en lignes.
+//
+// La seconde n'existait nulle part. On ne pouvait y répondre qu'en
+// recoupant trois écrans : les horaires sur la saisie des plannings, les
+// périodes de bascule dans l'historique en bas de cette même page, et les
+// heures réalisées dans le récapitulatif.
+//
+// DEUX VUES, ET NON DEUX MISES EN PAGE DE LA MÊME VUE. La différence
+// compte : deux dispositions pour une même question obligent à choisir,
+// deux vues qui répondent à deux questions ne se confondent pas. Une
+// grille mensuelle de sept employés avait été envisagée puis écartée pour
+// cette raison — c'était une troisième question que personne n'avait
+// posée.
+//
+// Le récapitulatif mensuel montre déjà un employé jour par jour, mais
+// c'est LE DOCUMENT QU'ON IMPRIME ET QU'ON SIGNE : il doit rester stable.
+// Une vue de consultation évolue, un document non.
+// ─────────────────────────────────────────────────────────────────────
+$vue = (GETPOST('vue', 'aZ09') === 'employe') ? 'employe' : 'semaine';
+
+// ─────────────────────────────────────────────────────────────────────
 // CALCUL DE LA SEMAINE AFFICHÉE
 // ─────────────────────────────────────────────────────────────────────
 $week_offset = (int) GETPOST('w', 'int');
@@ -160,9 +186,9 @@ function plAvatarBg($firstname, $lastname) {
 // ─────────────────────────────────────────────────────────────────────
 // AFFICHAGE
 // ─────────────────────────────────────────────────────────────────────
-llxHeader('', 'Planning hebdomadaire — DOLIPOINTAGE', '');
+llxHeader('', 'Horaires appliqués — DOLIPOINTAGE', '');
 
-print load_fiche_titre('Planning hebdomadaire', '', 'dolipointage@dolipointage');
+print load_fiche_titre('Horaires appliqués', '', 'dolipointage@dolipointage');
 
 print <<<CSS
 <style>
@@ -246,6 +272,24 @@ print <<<CSS
 /* Jour de repos : distinct d'une journee planifiee non pointee */
 .pl-repos{background:#fafafa;border:1px dashed #e5e7eb}
 .pl-repos .pl-cell-val{color:#c4c4c4;font-style:italic}
+/* ─── Vue employé : des cellules de tableau, pas des boîtes flex ───────
+   .pl-cell porte display:flex — c'est juste pour un <div> DANS une case
+   de la grille hebdomadaire, où horaires, total et écart s'empilent.
+   Posé sur un <td>, le même flex sort la cellule de l'algorithme de
+   tableau : les six colonnes se rangent les unes SOUS les autres, la
+   ligne monte à 360px et la page à 11 400px. Le HTML était juste, le
+   rendu ne l'était pas — d'où une classe à part (04/09/2026). */
+/* Pastille d'état de la vue employé. Elle ne porte AUCUNE couleur : fond,
+   bordure et texte viennent des classes .pl-* de la vue semaine. Deux
+   ajouts : .pl-repos ne pose sa couleur de texte que sur .pl-cell-val, qui
+   n'existe pas ici, et l'italique de ces deux états-là est porté par la même
+   règle. */
+.pl-etat{display:inline-block;border-radius:9px;padding:2px 10px;font-size:11px;font-weight:500;line-height:1.5}
+.pl-etat.pl-repos{color:#c4c4c4;font-style:italic}
+.pl-etat.pl-futur{color:#5b7fa6;font-style:italic}
+.pl-table.pl-emp-vue td.pl-jour-cell{display:table-cell;vertical-align:middle;padding:9px 8px;font-size:12px;text-align:center;line-height:1.4}
+.pl-table.pl-emp-vue th:first-child{min-width:0}
+.pl-table.pl-emp-vue tbody tr{border-bottom:0.5px solid #f0f0f0}
 /* Bandeau de semaine couverte par une bascule */
 .pl-bandeau-degrade{font-size:13px;padding:9px 14px;border-radius:8px;background:#fffbf5;
   border:1px solid #fed7aa;color:#9a3412;margin-bottom:14px}
@@ -253,6 +297,331 @@ print <<<CSS
 CSS;
 
 print '<div class="pl-page">';
+
+// ── Onglets de vue ────────────────────────────────────────────────────
+//
+// Au-dessus de la navigation, et non à côté : la navigation APPARTIENT à
+// la vue — des semaines pour l'une, des mois pour l'autre. Un sélecteur
+// posé à côté d'elle laisserait croire qu'il la modifie.
+//
+// Deux onglets, pas trois. Un troisième supposerait une troisième
+// question, et il n'y en a pas en attente : le moment d'en ajouter un
+// sera celui où une question existera que ni l'une ni l'autre ne couvre.
+print '<div style="display:flex;gap:2px;margin-bottom:16px;border-bottom:2px solid #e5e7eb">';
+foreach ([
+    'semaine' => 'Semaine',
+    'employe' => 'Employé',
+] as $v => $lib) {
+    $actif = ($vue === $v);
+    print '<a href="?vue=' . $v . '"'
+        . ' style="padding:7px 18px;font-size:13px;text-decoration:none;border-radius:6px 6px 0 0;'
+        . ($actif
+            ? 'background:#1B3A6B;color:#fff;font-weight:600;'
+            : 'background:#f3f4f6;color:#555;')
+        . '">' . $lib . '</a>';
+}
+print '</div>';
+
+// ─────────────────────────────────────────────────────────────────────
+// VUE EMPLOYÉ — un employé, son mois, les jours en lignes
+//
+// Les données viennent de getRecapMensuel(), la MÊME méthode que le
+// récapitulatif et le tableau de bord : rien n'est recalculé ici d'une
+// autre façon. Elle rend déjà, pour chaque jour, les créneaux prévus, le
+// réalisé, l'écart, le régime appliqué et le congé.
+//
+// Le coût est mesuré et non supposé : l'export mensuel fait exactement ce
+// travail — huit employés sur trente jours — en 190 ms, dont environ 150
+// de démarrage de Dolibarr. Un seul employé sur un mois en fait le
+// trentième.
+// ─────────────────────────────────────────────────────────────────────
+// Types de congés : une seule table pour les DEUX vues. Elle était définie
+// plus bas, après le bloc de la vue employé qui sort en exit — donc hors de
+// sa portée. Deux vues qui nomment et colorent le même jour de la même façon
+// doivent lire la même table, pas deux copies.
+$conge_classes = [
+    'CP'        => ['cls'=>'pl-conge-cp',  'icon'=>'🏖️', 'lbl'=>'Congés payés'],
+    'RTT'       => ['cls'=>'pl-conge-rtt', 'icon'=>'📅',  'lbl'=>'RTT'],
+    'MALADIE'   => ['cls'=>'pl-conge-mal', 'icon'=>'🤒',  'lbl'=>'Maladie'],
+    'FORMATION' => ['cls'=>'pl-conge-for', 'icon'=>'📚',  'lbl'=>'Formation'],
+    'AUTRE'     => ['cls'=>'pl-conge-aut', 'icon'=>'📋',  'lbl'=>'Congé'],
+];
+
+if ($vue === 'employe') {
+
+    // L'employé demandé doit appartenir à la liste — c'est-à-dire au
+    // périmètre du pointage. Sans ce contrôle, un fk_user posé dans l'URL
+    // afficherait le mois d'un compte que cet écran n'a pas à montrer.
+    $emp_cible = (int) GETPOST('fk_user', 'int');
+    $connu     = false;
+    foreach ($employees as $e) {
+        if ((int) $e->rowid === $emp_cible) { $connu = true; break; }
+    }
+    if (!$connu) {
+        $emp_cible = $employees ? (int) $employees[0]->rowid : 0;
+    }
+    $mois_v = (int) (GETPOST('month', 'int') ?: date('m'));
+    $an_v   = (int) (GETPOST('year',  'int') ?: date('Y'));
+
+    $mois_fr = ['', 'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
+                'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
+
+    // ── Sélecteur d'employé et navigation mensuelle ───────────────────
+    print '<div class="pl-topbar">';
+    print '<form method="GET" style="display:inline-flex;align-items:center;gap:8px;margin:0">';
+    print '<input type="hidden" name="vue" value="employe">';
+    print '<input type="hidden" name="month" value="' . $mois_v . '">';
+    print '<input type="hidden" name="year" value="' . $an_v . '">';
+    print '<select name="fk_user" class="flat" onchange="this.form.submit()">';
+    foreach ($employees as $e) {
+        $nom_e = trim($e->firstname . ' ' . $e->lastname);
+        if ($nom_e === '') { $nom_e = 'Employé #' . (int) $e->rowid; }
+        print '<option value="' . (int) $e->rowid . '"'
+            . ((int) $e->rowid === $emp_cible ? ' selected' : '') . '>'
+            . dol_escape_htmltag($nom_e) . '</option>';
+    }
+    print '</select>';
+    print '</form>';
+
+    $m_prev = $mois_v - 1; $a_prev = $an_v; if ($m_prev < 1)  { $m_prev = 12; $a_prev--; }
+    $m_next = $mois_v + 1; $a_next = $an_v; if ($m_next > 12) { $m_next = 1;  $a_next++; }
+    $lien = '?vue=employe&fk_user=' . $emp_cible;
+    print '<a href="' . $lien . '&month=' . $m_prev . '&year=' . $a_prev . '"'
+        . ' class="butAction" style="font-size:11px;padding:3px 8px;">&#9664; Mois préc.</a>';
+    print '<span class="pl-week-label">' . $mois_fr[$mois_v] . ' ' . $an_v . '</span>';
+    print '<a href="' . $lien . '&month=' . $m_next . '&year=' . $a_next . '"'
+        . ' class="butAction" style="font-size:11px;padding:3px 8px;">Mois suiv. &#9654;</a>';
+    print '</div>';
+
+    if ($emp_cible <= 0) {
+        print '<div class="pl-bandeau-degrade">Aucun employé à afficher.</div>';
+        print '</div>';
+        llxFooter(); $db->close(); exit;
+    }
+
+    // ── Les pointages du mois, en une requête ─────────────────────────
+    $d_deb = sprintf('%04d-%02d-01', $an_v, $mois_v);
+    $d_fin = date('Y-m-t', mktime(0, 0, 0, $mois_v, 1, $an_v));
+    $ev_mois = [];
+    $r_ev = $db->query("SELECT e.fk_user, e.type_pointage, e.section, e.pointage_dt,"
+        . " e.is_anomaly, e.anomaly_type, e.corrected"
+        . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
+        . " WHERE e.entity = " . (int) $conf->entity
+        . " AND e.fk_user = " . (int) $emp_cible
+        . " AND DATE(e.pointage_dt) BETWEEN '" . $db->escape($d_deb) . "'"
+        . "   AND '" . $db->escape($d_fin) . "'"
+        . " AND e.corrected = 0 AND e.deleted = 0"
+        . " ORDER BY e.pointage_dt ASC");
+    if ($r_ev) {
+        while ($o = $db->fetch_object($r_ev)) {
+            $ev_mois[date('Y-m-d', $db->jdate($o->pointage_dt))][] = $o;
+        }
+        $db->free($r_ev);
+    }
+
+    $recap_v = $moteur->getRecapMensuel($emp_cible, $mois_v, $an_v, $ev_mois);
+
+    print '<div class="pl-table-wrap">';
+    print '<table class="pl-table pl-emp-vue">';
+    print '<thead><tr>';
+    print '<th style="width:90px">Jour</th>';
+    print '<th style="width:190px;text-align:left">Horaires appliqués</th>';
+    print '<th style="width:130px">Régime</th>';
+    print '<th style="width:110px">Réalisé</th>';
+    print '<th style="width:110px">Écart</th>';
+    // Largeur déclarée comme les cinq autres. Sans elle, « État » est la seule
+    // colonne libre d'une table en width:100% : elle absorbe tout l'excédent et
+    // grossit avec l'écran — 166px à 1280, davantage au-delà. Les six étant
+    // déclarées, le navigateur répartit la place restante entre elles, et le
+    // tableau occupe la largeur disponible comme en vue semaine.
+    print '<th style="width:140px;text-align:left">État</th>';
+    print '</tr></thead><tbody>';
+
+    foreach ($recap_v['days'] as $ymd_v => $jv) {
+        $est_aujourdhui = ($ymd_v === $today_ymd);
+        $degrade = ($jv['scenario'] === 'DEGRADE');
+        $repli   = ($jv['source'] === 'repli');
+
+        print '<tr' . ($est_aujourdhui ? ' style="background:#f0f7ff"' : '') . '>';
+
+        // Jour
+        print '<td class="pl-jour-cell" style="text-align:left;padding-left:12px">'
+            . $jours_courts[$jv['dow']] . ' ' . substr($ymd_v, 8, 2) . '</td>';
+
+        // Horaires appliqués — LE CŒUR DE CET ÉCRAN.
+        // Ce sont les créneaux de la version en vigueur CE JOUR-LÀ, pas
+        // ceux d'aujourd'hui : c'est le 5.0 qui le permet.
+        print '<td class="pl-jour-cell" style="text-align:left;padding-left:12px">';
+        if ($repli) {
+            print '<span style="color:#9a3412">forfait par défaut</span>';
+        } elseif (empty($jv['creneaux'])) {
+            print '<span style="color:#c4c4c4;font-style:italic">repos</span>';
+        } else {
+            $lst = [];
+            foreach ($jv['creneaux'] as $c) { $lst[] = $c['debut'] . '-' . $c['fin']; }
+            print dol_escape_htmltag(implode(' · ', $lst));
+        }
+        print '</td>';
+
+        // Régime — PAR EMPLOYÉ, ce qui n'existait nulle part
+        print '<td class="pl-jour-cell">';
+        if ($repli || empty($jv['creneaux'])) {
+            print '<span style="color:#c4c4c4">—</span>';
+        } elseif ($degrade) {
+            print '<span style="background:#fffbf5;border:1px solid #fed7aa;color:#9a3412;'
+                . 'border-radius:9px;padding:1px 9px;font-size:11px;font-weight:600">conditions anormales</span>';
+        } else {
+            print '<span style="color:#888;font-size:11px">normal</span>';
+        }
+        print '</td>';
+
+        // Réalisé et écart
+        print '<td class="pl-jour-cell">'
+            . ($jv['minutes'] > 0 ? dolipointage_format_duration($jv['minutes']) : '<span style="color:#c4c4c4">—</span>')
+            . '</td>';
+
+        print '<td class="pl-jour-cell">';
+        if (!$jv['futur'] && $jv['planifie'] && $jv['minutes'] > 0) {
+            $ec = (int) $jv['ecart_jour'];
+            print '<span style="color:' . ($ec < 0 ? '#b91c1c' : ($ec > 0 ? '#1E7A45' : '#888')) . '">'
+            // dolipointage_format_duration() rend « 0h 00min » pour TOUTE valeur
+            // négative (lib ligne 169). Passée telle quelle, une journée
+            // planifiée 7 h et travaillée 5 h afficherait « 0h 00min » au lieu
+            // de « −2h 00min » : l'écran dirait zéro là où il manque deux
+            // heures. Le signe se pose donc à la main sur la valeur absolue —
+            // c'est ce que font déjà les sept autres appels du module.
+                . ($ec > 0 ? '+' : ($ec < 0 ? '−' : ''))
+                . dolipointage_format_duration(abs($ec)) . '</span>';
+        } else {
+            print '<span style="color:#c4c4c4">—</span>';
+        }
+        print '</td>';
+
+        // État — DES MOTS, PAS DES CODES.
+        //
+        // $jv['statut'] vaut 'present', 'retard', 'partiel', 'absent',
+        // 'conge', 'repos', 'futur' : ce sont des valeurs de base, et les
+        // afficher telles quelles ferait de cette colonne un extrait de
+        // table. Même règle que l'écran des écarts, qui écrit « Retard » et
+        // « Dépassement » plutôt que RETARD et HSUP. Les libellés sont ceux
+        // du récapitulatif, pour que les deux écrans nomment les mêmes
+        // journées de la même façon.
+        // LA COULEUR VIENT DE LA VUE SEMAINE, pas d'une seconde palette.
+        // .pl-present, .pl-absent, .pl-retard, .pl-conge-*, .pl-futur et
+        // .pl-repos sont les classes de la grille hebdomadaire, définies plus
+        // haut dans ce même fichier. Un état lu ici et là-bas porte donc
+        // exactement la même couleur — c'est tout l'objet.
+        //
+        // Avant ce jour : « Présent » et « Congé » en noir, « Absent » dans un
+        // rouge qui n'était pas celui de la vue semaine, aucun fond nulle part.
+        $et_cls = '';
+        if (!$jv['planifie'] && $jv['minutes'] == 0)  { $et_cls = 'pl-repos'; }
+        elseif ($jv['futur'])                         { $et_cls = 'pl-futur'; }
+        elseif ($jv['statut'] === 'conge') {
+            $tc = !empty($jv['conge']) ? $jv['conge'] : 'AUTRE';
+            $et_cls = isset($conge_classes[$tc])
+                ? $conge_classes[$tc]['cls'] : $conge_classes['AUTRE']['cls'];
+        }
+        elseif ($jv['statut'] === 'absent')           { $et_cls = 'pl-absent'; }
+        elseif ($jv['statut'] === 'retard')           { $et_cls = 'pl-retard'; }
+        elseif ($jv['statut'] === 'partiel')          { $et_cls = 'pl-partiel'; }
+        elseif ($jv['statut'] === 'present')          { $et_cls = 'pl-present'; }
+
+        print '<td class="pl-jour-cell" style="text-align:left;padding-left:12px">';
+        print '<span class="pl-etat ' . dol_escape_htmltag($et_cls) . '">';
+        if (!$jv['planifie'] && $jv['minutes'] == 0) {
+            print 'Repos';
+        } elseif ($jv['futur']) {
+            print 'À venir';
+        } elseif ($jv['statut'] === 'conge') {
+            print 'Congé' . (!empty($jv['conge']) && $jv['conge'] !== 'CP'
+                ? ' (' . dol_escape_htmltag($jv['conge']) . ')' : '');
+        } elseif ($jv['statut'] === 'absent') {
+            print 'Absent';
+        } elseif ($jv['statut'] === 'retard') {
+            print '⚠ Retard';
+        } elseif ($jv['statut'] === 'partiel') {
+            // MÊME MOT QUE LES DEUX AUTRES ÉCRANS. La vue semaine (ligne 815) et
+            // Mon espace (monespace.php:354) écrivent « Incomplet » ; cette vue
+            // écrivait « Partiel » depuis sa livraison — trois écrans, deux mots,
+            // pour la journée lue au même endroit.
+            //
+            // Et la nuance de la vue semaine avec : une journée non close LE JOUR
+            // MÊME n'est pas incomplète, elle n'est pas finie. « Incomplet » sur
+            // la ligne d'aujourd'hui rendrait un verdict sur une journée encore
+            // ouverte, à quelqu'un qui n'a pas encore pointé sa sortie.
+            print $est_aujourdhui ? 'En cours…' : '~ Incomplet';
+        } elseif ($jv['statut'] === 'present') {
+            print '✓ Présent';
+        } else {
+            print dol_escape_htmltag($jv['statut']);
+        }
+        print '</span></td>';
+
+        print '</tr>';
+    }
+
+    print '</tbody>';
+
+    // ── Le total du mois ──────────────────────────────────────────────
+    //
+    // POURQUOI IL EST LÀ. C'est le seul écran du module où la colonne Écart
+    // se lit sans solde à côté pour la corriger. Or elle n'écrit un chiffre
+    // que sur une journée planifiée ET travaillée : une journée entièrement
+    // absente et une journée travaillée hors planning n'y laissent qu'un
+    // tiret. Sur février 2026 de Mécanicien 1, additionner la colonne donne
+    // +11h 03 quand le mois vaut +22h 06 — l'écart est exactement les 23h 03
+    // faites hors planning moins les 12h planifiées jamais faites.
+    //
+    // ET POURQUOI IL S'EXPLIQUE. Poser « +22h 06 » sous une colonne qui
+    // s'additionne à +11h 03 fabriquerait une contradiction que le lecteur ne
+    // pourrait pas résoudre. Le solde n'est donc PAS présenté comme le total
+    // de la colonne — il ne l'est pas : il vaut réalisé moins théorique, la
+    // même règle qu'au récapitulatif, qui affiche le même +22h 06. La note
+    // dit d'où vient la différence.
+    $tot_reel  = (int) $recap_v['total_minutes'];
+    $tot_theo  = (int) $recap_v['total_theorique'];
+    $tot_conge = (int) $recap_v['minutes_conges'];
+    $solde     = $tot_reel - $tot_theo;
+
+    // Un jour à venir n'entre dans aucun cumul (getRecapMensuel, « if
+    // (!$futur) »). Sur un mois en cours le total est donc arrêté à
+    // aujourd'hui, et l'écrire évite de le lire comme un mois complet.
+    $mois_en_cours = false;
+    foreach ($recap_v['days'] as $jv_t) { if ($jv_t['futur']) { $mois_en_cours = true; break; } }
+
+    print '<tfoot><tr style="background:#eef2f7;font-weight:600;border-top:2px solid #c9d4e2">';
+    print '<td class="pl-jour-cell" colspan="3" style="text-align:left;padding-left:12px">'
+        . 'Total du mois' . ($mois_en_cours ? ' <span style="font-weight:400;color:#666">— arrêté à aujourd\'hui</span>' : '')
+        . '<br><span style="font-weight:400;font-size:11px;color:#666">Théorique planifié : '
+        . dolipointage_format_duration($tot_theo)
+        . ($tot_conge > 0 ? ' (hors ' . dolipointage_format_duration($tot_conge) . ' de congés)' : '')
+        . '</span></td>';
+    print '<td class="pl-jour-cell">' . dolipointage_format_duration($tot_reel) . '</td>';
+    print '<td class="pl-jour-cell"><span style="color:'
+        . ($solde < 0 ? '#b91c1c' : ($solde > 0 ? '#1E7A45' : '#888')) . '">'
+        . ($solde > 0 ? '+' : ($solde < 0 ? '−' : ''))
+        . dolipointage_format_duration(abs($solde)) . '</span></td>';
+    print '<td class="pl-jour-cell" style="text-align:left;padding-left:12px">'
+        . '<span style="font-weight:400;font-size:11px;color:#666">'
+        . (int) $recap_v['nb_absences'] . ' absence' . ($recap_v['nb_absences'] > 1 ? 's' : '')
+        . ' · ' . (int) $recap_v['nb_conges'] . ' congé' . ($recap_v['nb_conges'] > 1 ? 's' : '')
+        . '</span></td>';
+    print '</tr></tfoot>';
+
+    print '</table>';
+    print '<p style="font-size:11px;color:#666;margin:8px 2px 0;line-height:1.5">'
+        . 'Le solde vaut <strong>réalisé moins théorique planifié</strong>, comme au récapitulatif. '
+        . 'Ce n\'est pas la somme de la colonne Écart : celle-ci reste vide sur une journée '
+        . 'travaillée hors planning et sur une journée planifiée entièrement absente, '
+        . 'faute d\'horaire à comparer d\'un côté et d\'heures à comparer de l\'autre.</p>';
+    print '</div>';
+
+    print '</div>';
+    llxFooter();
+    $db->close();
+    exit;
+}
 
 // ── Navigation semaine ────────────────────────────────────────────────
 print '<div class="pl-topbar">';
@@ -309,14 +678,6 @@ if (empty($employees)) {
 }
 
 // ── Grille planning ───────────────────────────────────────────────────
-$conge_classes = [
-    'CP'        => ['cls'=>'pl-conge-cp',  'icon'=>'🏖️', 'lbl'=>'Congés payés'],
-    'RTT'       => ['cls'=>'pl-conge-rtt', 'icon'=>'📅',  'lbl'=>'RTT'],
-    'MALADIE'   => ['cls'=>'pl-conge-mal', 'icon'=>'🤒',  'lbl'=>'Maladie'],
-    'FORMATION' => ['cls'=>'pl-conge-for', 'icon'=>'📚',  'lbl'=>'Formation'],
-    'AUTRE'     => ['cls'=>'pl-conge-aut', 'icon'=>'📋',  'lbl'=>'Congé'],
-];
-
 print '<div class="pl-table-wrap">';
 print '<table class="pl-table">';
 
