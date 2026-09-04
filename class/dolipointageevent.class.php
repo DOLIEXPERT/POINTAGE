@@ -1574,19 +1574,65 @@ class DolipointageEvent
             $paires[$sec]['SEUIL_IN'] = $seuil;
         }
 
-        $travaille = 0;
-        $sections  = [];
-        $ouvertes  = 0;
+        // ── R-01 : le temps travaillé est l'UNION des sessions, pas leur somme
+        //
+        // Additionner les durées section par section compte deux fois les
+        // minutes couvertes par deux sessions à la fois. Une journée dont tous
+        // les pointages tenaient entre 08:00 et 16:30 — 8h30 d'amplitude — était
+        // comptée 14h 53min, et l'export CSV la transmettait telle quelle.
+        //
+        // Le cas se produit dès qu'une journée porte du UNIQUE et du
+        // MATIN/APREM ensemble : changement de DOLIPOINTAGE_MODE_JOURNEE, ou
+        // employé sans planning qui en reçoit un. Le filtre par mode a été
+        // retiré volontairement pour ne plus masquer les journées de l'autre
+        // mode ; c'est ce correctif-là qui a ouvert celui-ci.
+        //
+        // PROPRIÉTÉ QUI REND LA NON-RÉGRESSION VÉRIFIABLE : sur une journée
+        // SANS recouvrement, la fusion rend les intervalles inchangés et le
+        // total est identique à la minute près. Seules bougent les journées
+        // qui étaient fausses.
+        $travaille   = 0;
+        $sections    = [];
+        $ouvertes    = 0;
+        $intervalles = [];
         foreach ($paires as $sec => $p) {
             if ($p['IN'] !== null && $p['OUT'] !== null) {
-                $minutes         = (int) round(($p['OUT'] - $p['IN']) / 60);
-                $sections[$sec]  = $minutes;
-                $travaille      += $minutes;
+                // La durée PROPRE de la section est conservée : elle décrit une
+                // session réelle, et la fusion ne doit pas la réécrire.
+                $sections[$sec] = (int) round(($p['OUT'] - $p['IN']) / 60);
+                $intervalles[]  = [$p['IN'], $p['OUT']];
             } elseif ($p['IN'] !== null) {
                 $sections[$sec] = null;   // session ouverte
                 $ouvertes++;
             }
         }
+
+        usort($intervalles, function ($a, $b) {
+            return ($a[0] < $b[0]) ? -1 : (($a[0] > $b[0]) ? 1 : 0);
+        });
+
+        $fusion = [];
+        foreach ($intervalles as $iv) {
+            $n = count($fusion);
+            // « <= » et non « < » : deux sessions qui se touchent bout à bout
+            // n'ont aucune minute commune, mais les fusionner donne le même
+            // total et évite un intervalle de longueur nulle entre les deux.
+            if ($n > 0 && $iv[0] <= $fusion[$n - 1][1]) {
+                if ($iv[1] > $fusion[$n - 1][1]) { $fusion[$n - 1][1] = $iv[1]; }
+            } else {
+                $fusion[] = $iv;
+            }
+        }
+        foreach ($fusion as $f) {
+            $travaille += (int) round(($f[1] - $f[0]) / 60);
+        }
+
+        // Minutes que la somme comptait deux fois. Vaut 0 sur toute journée
+        // saine. AUCUN ÉCRAN NE LIT ENCORE CE DRAPEAU : il est posé pour que
+        // le jour où l'on veut signaler ces journées, l'information soit là et
+        // n'ait pas à être recalculée dans l'écran.
+        $recouvrement = array_sum($sections) - $travaille;
+        $recouvrement = ($recouvrement > 0) ? $recouvrement : 0;
 
         // La déduction de pause forfaitaire n'a de sens que sur une journée
         // continue : sur deux sessions, la pause est déjà exclue par
@@ -1644,6 +1690,7 @@ class DolipointageEvent
             'creneaux'   => $planning['creneaux'],
             'travaille'  => $travaille,
             'sections'   => $sections,
+            'recouvrement' => $recouvrement,
             // Horodatages des sessions, triés chronologiquement, pour les
             // écrans qui affichent les heures d'entrée et de sortie.
             'paires'     => $paires,
