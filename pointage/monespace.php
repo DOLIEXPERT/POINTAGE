@@ -155,6 +155,27 @@ $recap  = $moteur->getRecapMensuel($fk_user, $month, $year, $events_by_day);
 
 $total_min   = $recap['total_minutes'];
 $total_theo  = $recap['total_theorique'];
+
+// ── R-13 : la journée en cours n'est pas une journée manquée ───────────
+//
+// LE PRINCIPE EST DÉJÀ ÉCRIT DANS LA VUE SEMAINE, il manquait ici :
+// « annoncer un déficit avant l'heure de sortie, c'est rendre un verdict sur
+// une journée encore ouverte. Un excédent, lui, est déjà acquis. »
+//
+// Sans cette retenue, un salarié qui ouvre son espace à 10h lit le théorique
+// entier de sa journée en cours porté au débit — six heures de déficit sur la
+// journée qu'il est en train de faire.
+//
+// La retenue tombe dès que la journée est close : une journée travaillée et
+// sortie compte normalement, y compris si elle est courte. Elle ne joue donc
+// que sur le jour même, et seulement tant qu'il est ouvert.
+$today_ymd  = dol_print_date(dol_now(), '%Y-%m-%d');
+$jour_ouvert = isset($recap['days'][$today_ymd])
+    && in_array($recap['days'][$today_ymd]['statut'], ['partiel', 'absent'], true);
+if ($jour_ouvert) {
+    $total_theo -= (int) $recap['days'][$today_ymd]['theorique'];
+}
+
 $solde       = $total_min - $total_theo;
 $seuil       = $moteur->seuilHsup($fk_user);
 
@@ -247,6 +268,12 @@ tr.me-repos td{background:#fafafa;color:#aaa}
 tr.me-abs td{background:#fdf0f0}
 tr.me-ret td{background:#fff8e6}
 tr.me-fut td{background:#f8fbff;color:#7d9dc0}
+  /* Journée du jour : repérée, et elle prime sur la couleur du statut. */
+  /* Le fond couvre la ligne entiere ; le lisere ne va QUE sur la premiere
+     cellule. Sur « td » il se posait sur les huit, et la ligne du jour
+     apparaissait striee de barres verticales. */
+  tr.me-today td{background:#f0f7ff !important}
+  tr.me-today td:first-child{box-shadow:inset 3px 0 0 #1B3A6B}
 tr.me-cg  td{background:#eef6ff}
 .me-flag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:9px;font-size:10px;
          background:#fff3d6;color:#92400e;border:1px solid #f0d9a8;font-weight:700}
@@ -316,10 +343,18 @@ if ($sur_repli) {
 // ── Chiffres du mois ──────────────────────────────────────────────────
 print '<div class="me-boxes">';
 print '<div class="me-box me-b-h"><div class="v">' . dolipointage_format_duration($total_min) . '</div><div class="l">Heures réalisées</div></div>';
+// LE CHIFFRE QUI DIFFÈRE LE DIT. Quand la journée en cours est retenue, ces
+// deux boîtes ne montrent plus le même théorique que les Horaires appliqués
+// et le récapitulatif, qui décrivent le mois entier. Un écart muet entre deux
+// écrans serait pire que le déficit qu'on vient d'enlever : l'étiquette porte
+// donc la raison, et le mot « hors » dit que le chiffre est volontairement
+// partiel.
+$suffixe_jour = $jour_ouvert ? '<br><span style="font-size:10px;opacity:.75">hors journée en cours</span>' : '';
 print '<div class="me-box me-b-p"><div class="v">' . dolipointage_format_duration($total_theo) . '</div><div class="l">'
-    . ($sur_repli ? 'Théorique par défaut' : 'Heures prévues') . '</div></div>';
+    . ($sur_repli ? 'Théorique par défaut' : 'Heures prévues') . $suffixe_jour . '</div></div>';
 print '<div class="me-box ' . ($solde < 0 ? 'me-b-moins' : 'me-b-plus') . '"><div class="v">'
-    . ($solde < 0 ? '−' : '+') . dolipointage_format_duration(abs($solde)) . '</div><div class="l">Solde du mois</div></div>';
+    . ($solde < 0 ? '−' : '+') . dolipointage_format_duration(abs($solde))
+    . '</div><div class="l">Solde du mois' . $suffixe_jour . '</div></div>';
 if ($recap['nb_conges'] > 0) {
     print '<div class="me-box me-b-p"><div class="v">' . $recap['nb_conges'] . '</div><div class="l">Jours de congé</div></div>';
 }
@@ -351,7 +386,9 @@ foreach ($recap['days'] as $ymd => $j) {
     elseif ($j['statut'] === 'absent') { $lib = 'Absent'; }
     elseif ($j['statut'] === 'retard') { $lib = '⚠ Retard'; }
     elseif ($j['statut'] === 'present'){ $lib = '✓ Présent'; }
-    elseif ($j['statut'] === 'partiel'){ $lib = '~ Incomplet'; }
+    // Même mot que les deux écrans « Horaires appliqués » : une journée non
+    // close LE JOUR MÊME n'est pas incomplète, elle n'est pas finie.
+    elseif ($j['statut'] === 'partiel'){ $lib = ($ymd === $today_ymd) ? 'En cours…' : '~ Incomplet'; }
 
     $vide = $repos || $j['futur'];
 
@@ -370,7 +407,8 @@ foreach ($recap['days'] as $ymd => $j) {
     $prevu = [];
     foreach ($j['creneaux'] as $c) { $prevu[] = $c['debut'] . '-' . $c['fin']; }
 
-    print '<tr class="' . $cls . '">';
+    // La journée du jour se repère, comme sur les Horaires appliqués.
+    print '<tr class="' . $cls . ($ymd === $today_ymd ? ' me-today' : '') . '">';
     print '<td>' . $jours_fr[(int) date('N', $ts)] . ' ' . date('d', $ts);
     // Espace insécable : sans elle le marqueur colle au quantième, la marge CSS
     // ne suffisant pas toujours selon le thème. Même correctif que pour le
