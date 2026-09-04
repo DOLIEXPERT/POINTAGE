@@ -250,6 +250,10 @@ tr.me-fut td{background:#f8fbff;color:#7d9dc0}
 tr.me-cg  td{background:#eef6ff}
 .me-flag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:9px;font-size:10px;
          background:#fff3d6;color:#92400e;border:1px solid #f0d9a8;font-weight:700}
+/* Le repère du 5.0 dans la liste : gris, discret, après l'étiquette verte —
+   il ne remplace pas « expliqué », qui reste vrai. Le titre porte le détail. */
+.me-recalc{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:9px;font-size:10px;
+         background:#f1f1f1;color:#555;border:1px solid #d9d9d9;font-weight:700;cursor:help}
 .me-note{font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;
          border-radius:8px;padding:10px 14px;margin-bottom:16px}
 .me-repli{font-size:12px;color:#6b7280;background:#f9fafb;border:1px solid #e5e7eb;
@@ -387,6 +391,36 @@ foreach ($recap['days'] as $ymd => $j) {
             print '&nbsp;<a href="#" class="me-flag me-ok" onclick="meFil(\'' . $cle . '\'); return false;">'
                 . dol_escape_htmltag($m['lib']) . ' expliqué'
                 . ($ja['nb_msg'] > 1 ? ' (' . (int) $ja['nb_msg'] . ')' : '') . '</a>';
+
+            // LE REPÈRE DU 5.0, DANS LA LISTE ET PLUS SEULEMENT DANS LA
+            // FENÊTRE — 4.37.h.
+            //
+            // Il n'existait que dans la fenêtre qui s'ouvre au clic. Le
+            // salarié qui parcourait son mois voyait « Dépassement expliqué »
+            // sans rien qui signale que l'explication ne correspond plus, et
+            // il aurait dû ouvrir chaque journée pour le savoir. L'écran du
+            // responsable, lui, portait l'étiquette dans son tableau depuis
+            // le début : c'est cette asymétrie qui est corrigée.
+            //
+            // Aucune donnée nouvelle : $ja porte l'écart figé, $j la journée
+            // recalculée. La comparaison était déjà dans cette portée.
+            //
+            // Le texte reste celui de la fenêtre — deux nombres, aucune
+            // cause : un horaire corrigé, un pointage corrigé, un congé
+            // ajouté sont trois causes possibles et rien ici ne permet de
+            // trancher.
+            $ea = ($type === 'HSUP') ? (int) $j['heures_sup'] : (int) $j['retard_minutes'];
+            if ($ea !== (int) $ja['minutes']) {
+                $t_rep = 'Cette explication porte sur un écart de '
+                    . dolipointage_format_duration((int) $ja['minutes']) . '. Recalculé'
+                    . ' aujourd\'hui, ' . ($ea === 0
+                        ? 'cet écart est nul.'
+                        : 'il est de ' . dolipointage_format_duration($ea) . '.')
+                    . ' Votre explication reste attachée à cette journée ; elle ne décrit'
+                    . ' plus la situation actuelle.';
+                print '&nbsp;<span class="me-recalc" title="' . dol_escape_htmltag($t_rep) . '">'
+                    . ($ea === 0 ? 'l\'écart a disparu' : 'écart recalculé') . '</span>';
+            }
         } elseif ($m['justifiable']) {
             if ($mois_ouvert) {
                 print '&nbsp;<a href="#" class="me-flag" onclick="meFil(\'' . $cle . '\'); return false;">'
