@@ -282,6 +282,8 @@ if ($action === 'restaurer' && $user->hasRight('dolipointage', 'corriger')) {
 $filter_user = GETPOST('filter_user', 'int');
 $filter_date = GETPOST('filter_date', 'alphanohtml') ?: dol_print_date(dol_now(), '%Y-%m-%d');
 $filter_anomaly = GETPOST('filter_anomaly', 'int');
+// 4.37.f — n'afficher que les lignes annulees : supprimees ou corrigees.
+$filter_annule  = GETPOST('filter_annule', 'int');
 
 // Portée de la liste : la journée seule ne permettait aucun recul. Le mois et
 // l'année ouvrent la même liste sur une fenêtre plus large, à partir de la
@@ -315,7 +317,12 @@ $sql = "SELECT e.rowid, e.fk_user, e.pointage_dt, e.type_pointage, e.section,"
      . " e.is_anomaly, e.anomaly_type, e.corrected,"
      . " e.fk_corrected_by, e.correction_note, e.correction_dt,"
      . " e.deleted, e.deleted_dt, e.deletion_note,"
-     . " e.ip_address, e.date_creation,"
+     // 4.37.d — l'appareil qui a envoyé le pointage, enregistré depuis
+     // l'origine et affiché nulle part. C'est la seule chose en base qui
+     // distingue un badge présenté à la pointeuse d'un pointage fait depuis
+     // un téléphone par le parcours QR — donc, le jour d'une panne, les
+     // heures déclaratives des autres.
+     . " e.ip_address, e.user_agent, e.date_creation,"
      . " u.firstname, u.lastname,"
      . " uc.firstname as corr_firstname, uc.lastname as corr_lastname,"
      . " ud.firstname as del_firstname, ud.lastname as del_lastname"
@@ -336,6 +343,9 @@ if ($filter_user > 0) {
 }
 if ($filter_anomaly) {
     $sql .= " AND e.is_anomaly = 1";
+}
+if ($filter_annule) {
+    $sql .= " AND (e.deleted = 1 OR e.corrected = 1)";
 }
 
 // Garde-fou : une année entière pour tout l'atelier peut représenter des
@@ -419,6 +429,18 @@ print '</div>';
 print '<div style="display:flex;align-items:center;gap:6px;">';
 print '<input type="checkbox" name="filter_anomaly" value="1" id="cb_anomaly"' . ($filter_anomaly ? ' checked' : '') . ' class="flat">';
 print '<label for="cb_anomaly">Anomalies uniquement</label>';
+print '</div>';
+
+// 4.37.f — retrouver une ligne supprimée ou corrigée.
+//
+// Cet écran est le seul qui les montre — la requête ne filtre jamais
+// « deleted » — mais rien ne permettait de les isoler. Sur une vue annuelle,
+// une ligne supprimée est une parmi des centaines, barrée et à demi effacée :
+// pour la retrouver il fallait déjà savoir quel jour chercher, alors que
+// c'est précisément ce qu'on cherche le jour d'une contestation.
+print '<div style="display:flex;align-items:center;gap:6px;">';
+print '<input type="checkbox" name="filter_annule" value="1" id="cb_annule"' . ($filter_annule ? ' checked' : '') . ' class="flat">';
+print '<label for="cb_annule">Supprimés et corrigés uniquement</label>';
 print '</div>';
 
 print '<input type="submit" class="button" value="Filtrer">';
@@ -618,8 +640,19 @@ print '</td>';
         }
         print '</td>';
 
-        // IP
-        print '<td class="center"><small class="opacitymedium">' . dol_escape_htmltag($ev->ip_address ?: '—') . '</small></td>';
+        // IP, et l'appareil sous elle.
+        //
+        // Aucune interprétation : on montre ce qui a été enregistré, tronqué
+        // pour la mise en page et complet en infobulle. Décider à la place du
+        // lecteur — « pointeuse », « téléphone » — reviendrait à déduire d'une
+        // chaîne que n'importe qui peut écrire.
+        print '<td class="center"><small class="opacitymedium">' . dol_escape_htmltag($ev->ip_address ?: '—') . '</small>';
+        if (!empty($ev->user_agent)) {
+            print '<br><small class="opacitymedium" style="font-size:10px"'
+                . ' title="' . dol_escape_htmltag($ev->user_agent) . '">'
+                . dol_escape_htmltag(dol_trunc($ev->user_agent, 22)) . '</small>';
+        }
+        print '</td>';
 
         // Le mois de CE pointage est-il clos ? Pure arithmétique de dates,
         // aucune requête : tenable même sur les 3 000 lignes du plafond.
@@ -679,13 +712,26 @@ print '</td>';
         // écrite en base et illisible à l'écran, ce qui revient à ne pas
         // l'avoir. Le texte visible reste court pour la mise en page ; le
         // titre porte l'intégralité.
+        // LA NOTE N'EST NI BARREE NI ATTENUEE — 4.37.f.
+        //
+        // Le style de la ligne (opacite 45 %, texte barre) descend sur tout
+        // son contenu. Le pointage est annule, donc le barrer se justifie ;
+        // mais la note, elle, n'est pas annulee : c'est la seule chose vraie
+        // de la ligne, elle dit pourquoi et par qui. Rayer l'explication
+        // d'une suppression, c'est barrer le message avec le messager. Et
+        // l'illisibilite se cumulait : opacitymedium multipliait sa propre
+        // transparence avec celle de la ligne, faisant de la note l'element
+        // le moins lisible de tous, alors que c'est le seul qu'on vienne y
+        // lire.
         if ($ev->deletion_note) {
-            print '<span class="opacitymedium" style="font-size:11px;display:block;margin-top:2px;"'
+            print '<span style="font-size:11px;display:block;margin-top:2px;'
+                . 'text-decoration:none;opacity:1;color:#5a5a5a;"'
                 . ' title="' . dol_escape_htmltag($ev->deletion_note) . '">'
                 . dol_escape_htmltag(dol_trunc($ev->deletion_note, 40)) . '</span>';
         }
         if ($ev->corrected && $ev->correction_note) {
-            print '<span class="opacitymedium" style="font-size:11px;display:block;margin-top:2px;"'
+            print '<span style="font-size:11px;display:block;margin-top:2px;'
+                . 'text-decoration:none;opacity:1;color:#5a5a5a;"'
                 . ' title="' . dol_escape_htmltag($ev->correction_note) . '">'
                 . dol_escape_htmltag(substr($ev->correction_note, 0, 40)) . (strlen($ev->correction_note) > 40 ? '…' : '')
                 . '</span>';

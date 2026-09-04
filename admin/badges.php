@@ -93,14 +93,21 @@ if ($action === 'save' && $user->hasRight('dolipointage', 'gerer_acces')) {
         $seen[$hex] = $uid_user;
     }
 
+    // Le libelle suit le badge : il n'a de sens que s'il y en a un.
+    $submitted_lbl = [];
+    foreach ($list_users as $uid_user => $uname) {
+        $submitted_lbl[$uid_user] = trim((string) GETPOST('label_' . (int) $uid_user, 'alphanohtml'));
+    }
+
     if (!$error) {
         $current = [];
-        $sqlc = "SELECT rowid, fk_user, uid_hex FROM " . MAIN_DB_PREFIX . "dolipointage_badges"
+        $sqlc = "SELECT rowid, fk_user, uid_hex, label FROM " . MAIN_DB_PREFIX . "dolipointage_badges"
             . " WHERE entity = " . (int)$conf->entity;
         $resc = $db->query($sqlc);
         if ($resc) {
             while ($o = $db->fetch_object($resc)) {
-                $current[$o->fk_user] = ['rowid' => $o->rowid, 'uid' => $o->uid_hex];
+                $current[$o->fk_user] = ['rowid' => $o->rowid, 'uid' => $o->uid_hex,
+                                         'label' => (string) $o->label];
             }
             $db->free($resc);
         }
@@ -117,17 +124,23 @@ if ($action === 'save' && $user->hasRight('dolipointage', 'gerer_acces')) {
                     if (!$r) { $ok = false; break; }
                 }
             } elseif ($has) {
-                if ($current[$uid_user]['uid'] !== $hex) {
+                $lbl_new = isset($submitted_lbl[$uid_user]) ? $submitted_lbl[$uid_user] : '';
+                if ($current[$uid_user]['uid'] !== $hex
+                    || $current[$uid_user]['label'] !== $lbl_new) {
                     $r = $db->query("UPDATE " . MAIN_DB_PREFIX . "dolipointage_badges"
-                        . " SET uid_hex = '" . $db->escape($hex) . "'"
+                        . " SET uid_hex = '" . $db->escape($hex) . "',"
+                        . " label = " . ($lbl_new === '' ? "NULL" : "'" . $db->escape($lbl_new) . "'")
                         . " WHERE rowid = " . (int)$current[$uid_user]['rowid']);
                     if (!$r) { $ok = false; break; }
                 }
             } else {
+                $lbl_new = isset($submitted_lbl[$uid_user]) ? $submitted_lbl[$uid_user] : '';
                 $r = $db->query("INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_badges"
-                    . " (entity, fk_user, uid_hex, uid_type, revoked, date_creation)"
+                    . " (entity, fk_user, uid_hex, uid_type, label, revoked, date_creation)"
                     . " VALUES (" . (int)$conf->entity . ", " . (int)$uid_user . ", '"
-                    . $db->escape($hex) . "', 'MIFARE', 0, '" . $db->idate($now) . "')");
+                    . $db->escape($hex) . "', 'MIFARE', "
+                    . ($lbl_new === '' ? "NULL" : "'" . $db->escape($lbl_new) . "'")
+                    . ", 0, '" . $db->idate($now) . "')");
                 if (!$r) { $ok = false; break; }
             }
         }
@@ -225,13 +238,19 @@ $badges = [];
 // séparé et non dans $badges, qui est une simple chaîne consommée à trois
 // endroits — en changer la forme casserait le reste de l'écran.
 $refus  = [];
-$sqlb = "SELECT fk_user, uid_hex, refus_perimetre_dt, refus_perimetre_nb"
+// 4.37.e — label et uid_type existent en colonnes : le premier n'etait NI
+// ecrit NI lu, le second ecrit a l'enrolement puis jamais affiche. Le jour ou
+// un employe a deux badges ou en perd un, la liste ne montrait que des
+// identifiants hexadecimaux.
+$libelles = [];
+$sqlb = "SELECT fk_user, uid_hex, uid_type, label, refus_perimetre_dt, refus_perimetre_nb"
     . " FROM " . MAIN_DB_PREFIX . "dolipointage_badges"
     . " WHERE entity = " . (int)$conf->entity . " AND revoked = 0";
 $resb = $db->query($sqlb);
 if ($resb) {
     while ($o = $db->fetch_object($resb)) {
-        $badges[$o->fk_user] = $o->uid_hex;
+        $badges[$o->fk_user]   = $o->uid_hex;
+        $libelles[$o->fk_user] = ['label' => (string) $o->label, 'type' => (string) $o->uid_type];
         // NULL = jamais refusé. Un compteur à zéro ne peut pas exister : la
         // colonne n'est écrite qu'au premier refus, et elle vaut 1 dès lors.
         if ($o->refus_perimetre_nb !== null && (int) $o->refus_perimetre_nb > 0) {
@@ -354,11 +373,12 @@ print '<table class="noborder centpercent">';
 print '<tr class="liste_titre">';
 print '<td>Employé</td>';
 print '<td>UID du badge NFC</td>';
+print '<td>Libellé</td>';
 print '<td>État</td>';
 print '</tr>';
 
 if (empty($list_users)) {
-    print '<tr class="oddeven"><td colspan="3">Aucun employé actif trouvé.</td></tr>';
+    print '<tr class="oddeven"><td colspan="4">Aucun employé actif trouvé.</td></tr>';
 } else {
     foreach ($list_users as $uid_user => $uname) {
         $val = isset($badges[$uid_user]) ? $badges[$uid_user] : '';
@@ -367,6 +387,16 @@ if (empty($list_users)) {
         print '<td><input type="text" name="uid_' . (int)$uid_user . '" class="flat" value="'
             . dol_escape_htmltag($val) . '" placeholder="04A3B2C1" maxlength="32"'
             . ' style="width:220px; font-family:monospace; text-transform:uppercase;"></td>';
+        $lib_cur = isset($libelles[$uid_user]) ? $libelles[$uid_user]['label'] : '';
+        $typ_cur = isset($libelles[$uid_user]) ? $libelles[$uid_user]['type']  : '';
+        print '<td><input type="text" name="label_' . (int)$uid_user . '" class="flat" value="'
+            . dol_escape_htmltag($lib_cur) . '" placeholder="porte-clés, carte bleue…" maxlength="64"'
+            . ' style="width:170px;"' . ($val === '' ? ' disabled' : '') . '>';
+        if ($typ_cur !== '') {
+            print '<br><small class="opacitymedium">' . dol_escape_htmltag($typ_cur) . '</small>';
+        }
+        print '</td>';
+
         print '<td>' . ($val !== ''
             ? '<span class="badge badge-success">Badge attribué</span>'
             : '<span class="opacitymedium">— aucun —</span>');

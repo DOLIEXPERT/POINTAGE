@@ -353,9 +353,31 @@ foreach ($employees as $emp) {
     // fois dans sa colonne — c'est une propriété de l'employé, pas du jour — et
     // on renonce à afficher un écart pour lui : la référence serait un forfait de
     // huit heures que personne n'a choisi.
-    $sans_planning = false;
-    foreach ($days as $day) {
-        if ($grille[$uid][$day['ymd']]['source'] === 'repli') { $sans_planning = true; break; }
+    // 4.37.g — CE LIBELLE AFFIRMAIT CE QUE LES CASES D'A COTE CONTREDISAIENT.
+    //
+    // Il se levait des qu'UN SEUL jour de la semaine retombait sur le forfait,
+    // et affichait alors « planning non saisi » sous un employe dont la ligne
+    // montrait ses horaires. Depuis le versionnement du 5.0, le lundi 31 aout
+    // precede la date de prise d'effet des plannings (1er septembre) : un jour
+    // sur sept, anterieur a l'existence meme des horaires, suffisait a poser la
+    // mention sur les QUATRE employes du perimetre.
+    //
+    // Mesure du 04/09/2026 : semaine du 24 au 30 aout, 4 mentions sur 4 ;
+    // semaine du 31 aout au 6 septembre, 4 sur 4 ; semaine du 7 au 13
+    // septembre, entierement posterieure a la version, zero.
+    //
+    // C'est une regression du 5.0 : avant lui un planning valait pour toute
+    // l'eternite, aucun jour ne retombait sur le forfait, et le libelle etait
+    // juste. Deux etats distincts, donc, et deux phrases qui disent chacune
+    // ce qu'elle sait.
+    $versions_emp   = dolipointage_planning_versions($db, $uid);
+    $sans_planning  = empty($versions_emp);          // aucun horaire, jamais
+    $depuis_le      = null;                          // ou : saisis a partir de
+    if (!$sans_planning) {
+        $premiere = end($versions_emp);              // la liste est triee DESC
+        foreach ($days as $day) {
+            if ($day['ymd'] < $premiere) { $depuis_le = $premiere; break; }
+        }
     }
 
     print '<tr>';
@@ -374,6 +396,11 @@ foreach ($employees as $emp) {
     print '<span>' . dol_escape_htmltag($nom) . '</span>';
     if ($sans_planning) {
         print '<div class="pl-emp-sub">planning non saisi</div>';
+    } elseif ($depuis_le !== null) {
+        // La mention explique les cases vides du debut de semaine au lieu de
+        // les contredire : ces jours-la precedent la saisie des horaires.
+        print '<div class="pl-emp-sub">horaires saisis à partir du '
+            . dol_print_date(dol_stringtotime($depuis_le), 'day') . '</div>';
     }
     print '</div>';
     print '</div>';

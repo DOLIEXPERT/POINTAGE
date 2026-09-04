@@ -33,6 +33,15 @@ if ($action === 'update_employees' && $user->hasRight('dolipointage', 'parametre
     $seuils_matin      = GETPOST('seuil_retard_matin',  'array:int');
     $seuils_aprem      = GETPOST('seuil_retard_aprem',  'array:int');
     $durees            = GETPOST('duree_journee',        'array:int');
+    // ⚠ LU EN 'array' ET NON 'array:int', ET C'EST TOUT LE POINT.
+    //
+    // 'array:int' transforme la case vide en 0 — or NULL veut dire « suivre le
+    // seuil général » et 0 veut dire « aucune tolérance ». Les convertir l'un
+    // en l'autre donnerait à chaque employé une tolérance nulle au premier
+    // enregistrement de cet écran, sans que personne l'ait demandé : c'est
+    // exactement le mécanisme du 4.24, où quatre employés sont passés de 15 à
+    // 10 minutes parce qu'un écran écrivait ce qu'il croyait afficher.
+    $seuils_hsup       = GETPOST('seuil_hsup',           'array');
     $alertes           = GETPOST('alerte_retard',        'array:int');
     $obligations       = GETPOST('justification_obligatoire', 'array:int');
 
@@ -68,6 +77,14 @@ if ($action === 'update_employees' && $user->hasRight('dolipointage', 'parametre
         $seuil_aprem = max(0, min(60, $seuil_aprem));
         $duree       = max(60, min(720, $duree));
 
+        // Le seuil d'heures supplémentaires : vide → NULL, sinon la valeur
+        // bornée. Le SQL est préparé ici plutôt qu'en ligne, pour que les deux
+        // requêtes ci-dessous écrivent la même chose sans se répéter.
+        $hsup_brut = isset($seuils_hsup[$uid]) ? trim((string) $seuils_hsup[$uid]) : '';
+        $hsup_sql  = ($hsup_brut === '')
+            ? 'NULL'
+            : (string) max(0, min(240, (int) $hsup_brut));
+
         // Format HH:MM:SS pour le champ TIME en base
         $heure_matin_sql = $heure_matin . ':00';
         $heure_aprem_sql = $heure_aprem . ':00';
@@ -86,6 +103,7 @@ if ($action === 'update_employees' && $user->hasRight('dolipointage', 'parametre
                 . " heure_entree_aprem = '" . $db->escape($heure_aprem_sql) . "',"
                 . " seuil_retard_matin = " . $seuil_matin . ","
                 . " seuil_retard_aprem = " . $seuil_aprem . ","
+                . " seuil_hsup = "         . $hsup_sql . ","
                 . " duree_journee = "      . $duree . ","
                 . " alerte_retard = "      . $alerte . ","
                 . " justification_obligatoire = " . $oblig
@@ -94,7 +112,8 @@ if ($action === 'update_employees' && $user->hasRight('dolipointage', 'parametre
         } else {
             $sql = "INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_user_config"
                 . " (entity, fk_user, heure_entree_matin, heure_entree_aprem,"
-                . "  seuil_retard_matin, seuil_retard_aprem, duree_journee, alerte_retard,"
+                . "  seuil_retard_matin, seuil_retard_aprem, seuil_hsup,"
+                . "  duree_journee, alerte_retard,"
                 . "  justification_obligatoire, date_creation)"
                 . " VALUES ("
                 . (int)$conf->entity . ","
@@ -103,6 +122,7 @@ if ($action === 'update_employees' && $user->hasRight('dolipointage', 'parametre
                 . "'" . $db->escape($heure_aprem_sql) . "',"
                 . $seuil_matin . ","
                 . $seuil_aprem . ","
+                . $hsup_sql . ","
                 . $duree . ","
                 . $alerte . ","
                 . $oblig . ","
@@ -130,6 +150,10 @@ if ($action === 'update_employees' && $user->hasRight('dolipointage', 'parametre
 $sql_emp = "SELECT u.rowid, u.firstname, u.lastname, u.login,"
     . " c.heure_entree_matin, c.heure_entree_aprem,"
     . " c.seuil_retard_matin, c.seuil_retard_aprem,"
+    // 4.37.a — la surcharge individuelle du seuil d'heures supplémentaires.
+    // La colonne existait, le moteur l'appliquait, et AUCUN écran ne la
+    // montrait : elle n'était réglable qu'en base.
+    . " c.seuil_hsup,"
     . " c.duree_journee, c.alerte_retard, c.justification_obligatoire"
     . " FROM " . MAIN_DB_PREFIX . "user u"
     . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
@@ -244,6 +268,7 @@ print '<td class="center" style="min-width:90px">Tolérance<br><small>retard mat
 if ($mode_journee == 2) {
     print '<td class="center" style="min-width:90px">Tolérance<br><small>retard aprem</small></td>';
 }
+print '<td class="center" style="min-width:110px">Heures sup.<br><small>seuil individuel</small></td>';
 print '<td class="center" style="min-width:100px">Durée journée<br><small>théorique</small></td>';
 print '<td class="center" style="min-width:80px">Alertes<br><small>retard</small></td>';
 // Retour client du 28/08, point 4. Décochée, la fenêtre de l'espace employé
@@ -272,9 +297,26 @@ foreach ($employees as $i => $emp) {
     // transformait l'affichage faux en valeur en base : quatre employés sont
     // passés de 15 à 10 minutes le 28/08, sans que personne l'ait demandé.
     $seuil_global = getDolGlobalInt('DOLIPOINTAGE_RETARD_DEFAUT', 10);
+    // Le seuil général d'heures supplémentaires, montré en filigrane dans la
+    // case vide : l'utilisateur voit ce qui s'appliquera s'il n'écrit rien.
+    $seuil_hsup_global = getDolGlobalInt('DOLIPOINTAGE_SEUIL_HSUP', 10);
     $s_matin = ($emp->seuil_retard_matin !== null) ? (int)$emp->seuil_retard_matin : $seuil_global;
     $s_aprem = ($emp->seuil_retard_aprem !== null) ? (int)$emp->seuil_retard_aprem : $seuil_global;
     $duree   = $emp->duree_journee ? (int)$emp->duree_journee : 480;
+
+    // SEUIL D'HEURES SUPPLÉMENTAIRES — LE SEUL CHAMP NULLABLE DE CET ÉCRAN,
+    // ET IL FAUT LE TRAITER COMME TEL.
+    //
+    // NULL veut dire « suivre le seuil global », ce qui n'est PAS zéro : zéro
+    // est une valeur légitime qui signifie « aucune tolérance, tout
+    // dépassement compte ». Les deux doivent rester distinguables, à
+    // l'affichage comme à l'enregistrement.
+    //
+    // On n'écrit donc pas le global dans la case quand elle est vide, à la
+    // différence des tolérances de retard juste au-dessus : ici le vide est
+    // une information. Le global est montré en filigrane par le placeholder.
+    $s_hsup  = ($emp->seuil_hsup === null || $emp->seuil_hsup === '') ? '' : (int) $emp->seuil_hsup;
+
     $alerte  = ($emp->alerte_retard !== null) ? (int)$emp->alerte_retard : 1;
     // Même lecture que dans la classe : NULL → obligation active. La colonne
     // est NULL partout au lendemain de la migration, qui n'a rien écrit.
@@ -342,6 +384,17 @@ foreach ($employees as $i => $emp) {
             . ' class="flat" style="width:60px;text-align:center"> min';
         print '</td>';
     }
+
+    // Seuil d'heures supplémentaires — vide = seuil global
+    print '<td class="center">';
+    print '<input type="number" name="seuil_hsup[' . $uid . ']"'
+        . ' value="' . dol_escape_htmltag((string) $s_hsup) . '" min="0" max="240"'
+        . ' placeholder="' . (int) $seuil_hsup_global . '"'
+        . ' title="Laisser vide pour suivre le seuil général (' . (int) $seuil_hsup_global . ' min)."'
+        . ' class="flat" style="width:60px;text-align:center"> min';
+    print '<br><small class="opacitymedium">'
+        . ($s_hsup === '' ? 'seuil général' : 'propre à l\'employé') . '</small>';
+    print '</td>';
 
     // Durée journée (en minutes, affichée en H:MM)
     print '<td class="center' . $cls_inop . '">';
