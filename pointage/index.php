@@ -262,6 +262,9 @@ foreach ($employees as $emp) {
 // PRÉSENCE DU JOUR
 // ─────────────────────────────────────────────────────────────────────
 $today_status  = [];
+// Type de congé du jour, quand il y en a un : « Congé (MALADIE) » plutôt que
+// « Congé » tout court, comme sur les autres écrans.
+$today_conge   = [];
 $last_pointage = [];
 // Dernière ENTRÉE de la journée, avec sa section : sert à afficher l'écart à
 // l'horaire prévu sur la pastille de présence.
@@ -298,15 +301,47 @@ foreach ($employees as $emp) {
             $last_entree[$uid] = ['ts' => $ts, 'section' => $ev->section];
         }
     }
-    if ($last_type === 'IN')      $today_status[$uid] = 'present';
-    elseif ($last_type === 'OUT') $today_status[$uid] = 'parti';
-    else                          $today_status[$uid] = 'absent';
+    if ($last_type === 'IN')      { $today_status[$uid] = 'present'; }
+    elseif ($last_type === 'OUT') { $today_status[$uid] = 'parti'; }
+    else {
+        // PERSONNE N'A BADGÉ : RESTE À SAVOIR S'IL ÉTAIT ATTENDU.
+        //
+        // Cette branche écrivait « Absent » sans consulter ni le planning ni
+        // les congés. En semaine tout le monde est attendu et le mot tombait
+        // juste ; le PREMIER SAMEDI TRAVAILLÉ l'a démenti — trois personnes
+        // annoncées absentes un jour où leur planning ne prévoit rien, dont
+        // une en formation, pendant que le compteur du même écran affichait
+        // « Absences 0 » et que la vue employé disait « Repos ».
+        //
+        // C'est la moitié oubliée du correctif du 03/09 : le statut de ceux
+        // qui badgent avait été réparé, pas celui de ceux qui ne badgent pas.
+        //
+        // getJourneeCalcul() est déjà en cache — getRecapMensuel() l'a
+        // calculée plus haut pour le mois courant — et les événements du jour
+        // lui sont passés : aucune requête supplémentaire.
+        $j_today = $dp_moteur->getJourneeCalcul($uid, $today_ymd, $evs);
+
+        // MÊME RÈGLE QUE LE MOTEUR pour le congé un jour de repos : il reste
+        // « Repos ». Poser « Congé » sur un samedi non travaillé laisserait
+        // croire qu'un jour de solde a été consommé — et ferait diverger cet
+        // écran de la vue employé, ce que ce correctif existe pour empêcher.
+        if (!empty($j_today['conge']) && !empty($j_today['planifie'])) {
+            $today_status[$uid] = 'conge';
+            $today_conge[$uid]  = $j_today['conge'];
+        } elseif (empty($j_today['planifie'])) {
+            $today_status[$uid] = 'repos';
+        } else {
+            $today_status[$uid] = 'absent';
+        }
+    }
     $last_pointage[$uid] = $last_ts;
 }
 
 $nb_presents_today = count(array_filter($today_status, fn($s) => $s === 'present'));
 $nb_partis_today   = count(array_filter($today_status, fn($s) => $s === 'parti'));
 $nb_absents_today  = count(array_filter($today_status, fn($s) => $s === 'absent'));
+$nb_repos_today    = count(array_filter($today_status, fn($s) => $s === 'repos'));
+$nb_conges_today   = count(array_filter($today_status, fn($s) => $s === 'conge'));
 
 // ─────────────────────────────────────────────────────────────────────
 // LABELS MOIS
@@ -353,6 +388,8 @@ print <<<CSS
 .dp-dot-green{background:#16a34a}
 .dp-dot-blue{background:#2563eb}
 .dp-dot-gray{background:#d1d5db}
+.dp-dot-pale{background:#f3f4f6;border:1px solid #d1d5db;box-sizing:border-box}
+.dp-dot-violet{background:#7e22ce}
 .dp-pills{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:28px}
 .dp-pill{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid #e5e7eb;border-radius:8px;background:#fff;cursor:pointer;text-decoration:none}
 .dp-pill:hover{background:#f9fafb}
@@ -736,6 +773,11 @@ print '<div class="dp-leg-item"><span class="dp-dot dp-dot-green"></span>En atel
 // le dernier pointage ne dit pas. Choix du chef de projet, 03/09/2026.
 print '<div class="dp-leg-item"><span class="dp-dot dp-dot-blue"></span>Parti ('.$nb_partis_today.')</div>';
 print '<div class="dp-leg-item"><span class="dp-dot dp-dot-gray"></span>Absent ('.$nb_absents_today.')</div>';
+// « Repos » et « Congé » sont montrés MÊME À ZÉRO : une légende dont les
+// entrées apparaissent et disparaissent se relit mal, et leur absence un
+// jour de semaine est en soi une information.
+print '<div class="dp-leg-item"><span class="dp-dot dp-dot-pale"></span>Repos ('.$nb_repos_today.')</div>';
+print '<div class="dp-leg-item"><span class="dp-dot dp-dot-violet"></span>Congé ('.$nb_conges_today.')</div>';
 print '</div>';
 
 print '<div class="dp-pills">';
@@ -764,6 +806,13 @@ foreach ($employees as $emp) {
     } elseif ($statut === 'parti') {
         $dot = 'dp-dot-blue';
         $sub = 'Parti'.($last ? ' à '.date('H\hi', $last) : '');
+    } elseif ($statut === 'conge') {
+        $dot = 'dp-dot-violet';
+        $ct  = $today_conge[$uid] ?? '';
+        $sub = 'Congé' . (($ct !== '' && $ct !== 'CP') ? ' (' . $ct . ')' : '');
+    } elseif ($statut === 'repos') {
+        $dot = 'dp-dot-pale';
+        $sub = 'Repos';
     } else {
         $dot = 'dp-dot-gray';
         $sub = 'Absent';
