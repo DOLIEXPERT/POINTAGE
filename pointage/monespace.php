@@ -373,14 +373,19 @@ foreach ($recap['days'] as $ymd => $j) {
     $repos = (!$j['planifie'] && $j['minutes'] == 0);
 
     $cls = 'me-pres';
-    if ($repos)                       { $cls = 'me-repos'; }
+    // Hors suivi en premier : la journée n'a plus ni planning ni théorique et
+    // tomberait sinon dans « Repos », ce qui dirait « jour de repos » d'un
+    // mardi de juin où le module ne mesurait rien.
+    if ($j['statut'] === 'hors_suivi') { $cls = 'me-repos'; }
+    elseif ($repos)                   { $cls = 'me-repos'; }
     elseif ($j['futur'])              { $cls = 'me-fut'; }
     elseif ($j['statut'] === 'conge') { $cls = 'me-cg'; }
     elseif ($j['statut'] === 'absent'){ $cls = 'me-abs'; }
     elseif ($j['statut'] === 'retard'){ $cls = 'me-ret'; }
 
     $lib = '';
-    if ($repos)                        { $lib = 'Repos'; }
+    if ($j['statut'] === 'hors_suivi') { $lib = 'Non suivi'; }
+    elseif ($repos)                    { $lib = 'Repos'; }
     elseif ($j['futur'])               { $lib = 'À venir'; }
     elseif ($j['statut'] === 'conge')  { $lib = 'Congé'; }
     elseif ($j['statut'] === 'absent') { $lib = 'Absent'; }

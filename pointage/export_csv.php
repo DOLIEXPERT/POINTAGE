@@ -209,7 +209,12 @@ if ($fk_user_seul > 0) {
         $prevu = [];
         foreach ($j['creneaux'] as $c) { $prevu[] = $c['debut'] . '-' . $c['fin']; }
 
-        $statut = (!$j['planifie'] && $j['minutes'] == 0) ? 'repos' : $j['statut'];
+        // « hors_suivi » passe avant : la journée n'a plus de planning, elle
+        // serait sinon exportée comme un simple repos et le fichier tairait
+        // que le module ne mesurait pas encore.
+        $statut = ($j['statut'] === 'hors_suivi')
+            ? 'hors_suivi'
+            : ((!$j['planifie'] && $j['minutes'] == 0) ? 'repos' : $j['statut']);
 
         fputcsv($out, [
             $jours_fr[$j['dow']],

@@ -98,6 +98,9 @@ class DolipointageEvent
     /** @var array Cache des congés validés : [fk_user] => liste de périodes */
     private $cache_conges = [];
 
+    /** @var string|false|null Date du premier événement jamais enregistré. */
+    private $cache_premier_evt = null;
+
     /** @var array Cache des semaines types : [fk_user|scenario] => [jour => créneaux] */
     private $cache_planning = [];
 
@@ -942,6 +945,49 @@ class DolipointageEvent
     }
 
     /**
+     * Date du PREMIER ÉVÉNEMENT jamais enregistré sur cette entité.
+     *
+     * Avant elle, le module ne mesurait rien : lui faire calculer un théorique
+     * et compter des absences revient à réclamer des heures pour une période
+     * où personne ne pouvait badger. Trois mois antérieurs à la mise en
+     * service affichaient ainsi 2 096 heures de déficit et 264 jours
+     * d'absence — sur un document que le salarié atteint en deux clics depuis
+     * son propre espace.
+     *
+     * La date est TIRÉE DES DONNÉES, pas d'un réglage : rien à saisir, rien à
+     * maintenir, et la règle reste vraie si l'historique est rejoué un jour.
+     *
+     * Les lignes supprimées comptent : le module était en service quand elles
+     * ont été créées. Les lignes sans horodatage (sortie manquante) sont
+     * ignorées — elles n'existent qu'après un vrai badgeage.
+     *
+     * @return string|false 'Y-m-d' du premier événement, false s'il n'y en a aucun
+     */
+    private function premierEvenement()
+    {
+        global $conf;
+
+        if ($this->cache_premier_evt !== null) {
+            return $this->cache_premier_evt;
+        }
+
+        $this->cache_premier_evt = false;
+        $sql = "SELECT MIN(pointage_dt) AS premier FROM " . MAIN_DB_PREFIX . "dolipointage_events"
+            . " WHERE entity = " . (int) $conf->entity
+            . " AND pointage_dt IS NOT NULL";
+        $res = $this->db->query($sql);
+        if ($res) {
+            $obj = $this->db->fetch_object($res);
+            $this->db->free($res);
+            if (!empty($obj->premier)) {
+                $this->cache_premier_evt = substr($obj->premier, 0, 10);
+            }
+        }
+
+        return $this->cache_premier_evt;
+    }
+
+    /**
      * Applique la déduction de pause déjeuner si configurée et si la durée dépasse le seuil.
      *
      * @param  int $minutes Durée brute en minutes
@@ -1158,8 +1204,29 @@ class DolipointageEvent
 
             // Le week-end n'est plus une exception câblée : samedi et dimanche
             // se comportent comme les autres jours, planifiés ou non.
+            // AVANT LA MISE EN SERVICE, LE MODULE NE MESURAIT RIEN.
+            //
+            // Sans cette borne, un mois antérieur au premier badgeage affiche
+            // un théorique complet, autant de journées « Absent » et un solde
+            // égal au mois entier — juin, juillet et août 2026 annonçaient
+            // 2 096 heures de déficit et 264 jours d'absence pour quatre
+            // salariés, sur un écran que chacun atteint en deux clics depuis
+            // son propre espace.
+            //
+            // La borne est LUE DANS LES DONNÉES, pas réglée : la date du
+            // premier événement jamais enregistré. Rien à saisir, rien à
+            // maintenir.
+            //
+            // Elle ne traite QUE l'avant. Un mois sans badgeage POSTÉRIEUR à
+            // la mise en service reste un vrai mois d'absences — c'est une
+            // question à poser, pas un artefact à taire.
+            $premier_evt = $this->premierEvenement();
+            $hors_suivi  = ($premier_evt === false) || ($date < $premier_evt);
+
             $statut = 'repos';
-            if ($futur) {
+            if ($hors_suivi) {
+                $statut = 'hors_suivi';
+            } elseif ($futur) {
                 $statut = $calc['planifie'] ? 'futur' : 'repos';
             } elseif ($calc['travaille'] > 0) {
                 $statut = $calc['retard'] ? 'retard' : ($calc['complet'] ? 'present' : 'partiel');
@@ -1174,7 +1241,7 @@ class DolipointageEvent
                 $statut = 'partiel';   // pointages présents mais aucune session close
             }
 
-            if (!$futur) {
+            if (!$futur && !$hors_suivi) {
                 // Un jour de congé effectivement pris sort du théorique : le
                 // salarié n'avait pas à faire ces heures, les lui compter en
                 // déficit rendrait le solde du mois illisible. S'il a pointé
@@ -1201,9 +1268,12 @@ class DolipointageEvent
                 'dow'        => $dow,
                 'futur'      => $futur,
                 'statut'     => $statut,
-                'planifie'   => $calc['planifie'],
-                'creneaux'   => $calc['creneaux'],
-                'theorique'  => $calc['theorique'],
+                // Ni théorique ni planning sur une journée hors suivi : sinon
+                // la colonne afficherait des minutes que le total exclut, et
+                // l'écran se contredirait ligne à ligne.
+                'planifie'   => $hors_suivi ? false : $calc['planifie'],
+                'creneaux'   => $hors_suivi ? []    : $calc['creneaux'],
+                'theorique'  => $hors_suivi ? 0     : (int) $calc['theorique'],
                 'minutes'    => $calc['travaille'],
                 'sections'   => $calc['sections'],
                 'paires'     => $calc['paires'],

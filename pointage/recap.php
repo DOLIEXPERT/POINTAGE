@@ -437,14 +437,18 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             // c'est d'être planifiée ou non. Un samedi travaillé s'affiche comme
             // un lundi, un mercredi de repos comme un dimanche.
             $tr_class = 'present';
-            if (!$jr['planifie'] && $jr['minutes'] == 0) $tr_class = 'weekend';
+            if ($jr['statut']==='hors_suivi')             $tr_class = 'weekend';
+            elseif (!$jr['planifie'] && $jr['minutes'] == 0) $tr_class = 'weekend';
             elseif ($jr['futur'])                        $tr_class = 'futur';
             elseif ($jr['statut']==='conge')             $tr_class = 'conge';
             elseif ($jr['statut']==='absent')            $tr_class = 'absent';
             elseif ($jr['statut']==='retard')            $tr_class = 'retard';
 
             $statut_label = '';
-            if (!$jr['planifie'] && $jr['minutes'] == 0) $statut_label = 'Repos';
+            // Avant le premier badgeage jamais enregistré, le module ne
+            // mesurait rien : ce document ne réclame donc ni heures ni absence.
+            if ($jr['statut']==='hors_suivi')             $statut_label = 'Non suivi';
+            elseif (!$jr['planifie'] && $jr['minutes'] == 0) $statut_label = 'Repos';
             // Aligné sur la vue hebdomadaire : un jour planifié pas encore
             // arrivé est une attente, pas une absence de donnée. Le tiret les
             // rendait indiscernables.

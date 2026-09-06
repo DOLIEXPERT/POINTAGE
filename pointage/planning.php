@@ -452,7 +452,13 @@ if ($vue === 'employe') {
         // Ce sont les créneaux de la version en vigueur CE JOUR-LÀ, pas
         // ceux d'aujourd'hui : c'est le 5.0 qui le permet.
         print '<td class="pl-jour-cell" style="text-align:left;padding-left:12px">';
-        if ($repli) {
+        // Hors suivi : ni horaire ni repos. Écrire « repos » ici mettrait sur
+        // la même ligne un mot qui affirme un jour chômé et un état qui dit
+        // qu'on ne mesurait rien — les deux autres écrans laissent la case
+        // vide, celui-ci doit faire pareil.
+        if ($jv['statut'] === 'hors_suivi') {
+            print '<span style="color:#c4c4c4">—</span>';
+        } elseif ($repli) {
             print '<span style="color:#9a3412">forfait par défaut</span>';
         } elseif (empty($jv['creneaux'])) {
             print '<span style="color:#c4c4c4;font-style:italic">repos</span>';
@@ -515,7 +521,11 @@ if ($vue === 'employe') {
         // Avant ce jour : « Présent » et « Congé » en noir, « Absent » dans un
         // rouge qui n'était pas celui de la vue semaine, aucun fond nulle part.
         $et_cls = '';
-        if (!$jv['planifie'] && $jv['minutes'] == 0)  { $et_cls = 'pl-repos'; }
+        // Hors suivi d'abord : la journée n'a plus ni planning ni théorique,
+        // elle tomberait sinon dans « Repos » — ce qui dirait « jour de repos »
+        // d'un mardi de juin où le module n'existait pas encore.
+        if ($jv['statut'] === 'hors_suivi')          { $et_cls = 'pl-repos'; }
+        elseif (!$jv['planifie'] && $jv['minutes'] == 0)  { $et_cls = 'pl-repos'; }
         elseif ($jv['futur'])                         { $et_cls = 'pl-futur'; }
         elseif ($jv['statut'] === 'conge') {
             $tc = !empty($jv['conge']) ? $jv['conge'] : 'AUTRE';
@@ -529,7 +539,9 @@ if ($vue === 'employe') {
 
         print '<td class="pl-jour-cell" style="text-align:left;padding-left:12px">';
         print '<span class="pl-etat ' . dol_escape_htmltag($et_cls) . '">';
-        if (!$jv['planifie'] && $jv['minutes'] == 0) {
+        if ($jv['statut'] === 'hors_suivi') {
+            print 'Non suivi';
+        } elseif (!$jv['planifie'] && $jv['minutes'] == 0) {
             print 'Repos';
         } elseif ($jv['futur']) {
             print 'À venir';
@@ -630,9 +642,11 @@ if ($week_offset !== 0) {
     print '<a href="?w=0" class="butAction" style="font-size:11px;padding:3px 8px;">Cette semaine</a>';
 }
 print '<span class="pl-week-label">' . dol_escape_htmltag($week_label) . '</span>';
-if ($week_offset < 0) {
-    print '<a href="?w=' . ($week_offset + 1) . '" class="butAction" style="font-size:11px;padding:3px 8px;">Semaine suiv. &#9654;</a>';
-}
+// Le planning prévisionnel se regarde en avant : c'est ce à quoi il sert. La
+// borne « seulement si l'on vient du passé » n'était justifiée nulle part, et
+// elle n'en était pas une — l'URL ?w=1 affichait déjà la semaine prochaine.
+// « Semaine préc. » n'a d'ailleurs aucune limite symétrique.
+print '<a href="?w=' . ($week_offset + 1) . '" class="butAction" style="font-size:11px;padding:3px 8px;">Semaine suiv. &#9654;</a>';
 print '</div>';
 
 // ── Légende ───────────────────────────────────────────────────────────
@@ -781,7 +795,12 @@ foreach ($employees as $emp) {
         $sub   = '';
         $ecart = null;
 
-        if ($type_conge !== null && $j['travaille'] == 0) {
+        // MÊME RÈGLE QUE LE MOTEUR : un jour de repos couvert par une période
+        // de congés reste un jour de repos. Sans « planifie », cette grille
+        // affichait sept jours de « Formation » d'affilée, week-end compris,
+        // là où le décompte n'en retenait que quatre — et quiconque lit le
+        // planning au mur compte sept jours de solde consommés.
+        if ($type_conge !== null && $j['travaille'] == 0 && $j['planifie']) {
             $cg       = isset($conge_classes[$type_conge]) ? $conge_classes[$type_conge] : $conge_classes['AUTRE'];
             $cell_cls = $cg['cls'];
             $val      = $cg['lbl'];
