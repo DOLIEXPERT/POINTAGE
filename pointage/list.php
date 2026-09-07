@@ -138,11 +138,17 @@ if ($action === 'corriger' && $user->hasRight('dolipointage', 'corriger')) {
     $motif        = GETPOST('motif', 'alphanohtml');
     $nouveau_type = GETPOST('nouveau_type', 'aZ');
     $nouvelle_dt  = GETPOST('nouvelle_dt', 'alphanohtml');
+    // D-11 — la section fait partie de la correction. Sans elle, réparer une
+    // inversion entrée/sortie laissait les sections en travers des heures et
+    // la journée tombait à zéro.
+    $nouvelle_section = GETPOST('nouvelle_section', 'aZ09');
 
     if (empty($motif)) {
         setEventMessages('Le motif de correction est obligatoire.', null, 'errors');
     } elseif (!in_array($nouveau_type, ['IN', 'OUT'])) {
         setEventMessages('Type de pointage invalide.', null, 'errors');
+    } elseif (!in_array($nouvelle_section, ['UNIQUE', 'MATIN', 'APREM'], true)) {
+        setEventMessages('Section invalide.', null, 'errors');
     } elseif (empty($nouvelle_dt)) {
         setEventMessages('La date/heure est obligatoire.', null, 'errors');
     } else {
@@ -186,9 +192,15 @@ if ($action === 'corriger' && $user->hasRight('dolipointage', 'corriger')) {
                 $motif = dp411_trace_derogation($motif, $clos[0]);
             }
             $pointageEvent = new DolipointageEvent($db);
-            $result = $pointageEvent->corriger($eventid, $nouveau_type, $nouvelle_dt_sql, $motif, $user->id);
+            $result = $pointageEvent->corriger($eventid, $nouveau_type, $nouvelle_dt_sql, $motif,
+                                               $user->id, $nouvelle_section);
             if ($result > 0) {
                 setEventMessages('Correction enregistrée avec succès (événement #' . $result . ').', null, 'mesgs');
+                // L'avertissement des journées sans session complète n'est PAS
+                // un message éclair : il est recalculé à l'affichage de la
+                // liste, juste sous les filtres. Voir plus bas — il survit au
+                // rechargement, alors qu'un message éclair disparaît au clic
+                // suivant et laisse la journée cassée sans témoin.
             } else {
                 setEventMessages('Erreur : ' . $pointageEvent->error, null, 'errors');
             }
@@ -504,6 +516,60 @@ foreach ($stats as $s) {
 }
 print '</div>';
 
+// ─────────────────────────────────────────────────────────────────────
+// D-11 — LES JOURNÉES QUI NE COMPTENT AUCUNE HEURE
+//
+// Une entrée sans sortie DANS SA SECTION, et une sortie orpheline dans une
+// autre : les pointages sont tous là, aucun ne s'apparie, et la journée vaut
+// zéro. Le 07/09/2026, une correction de bonne foi a fait disparaître
+// 5h 05min de paie sans qu'un seul écran le dise.
+//
+// CALCULÉ À L'AFFICHAGE, ET NON ANNONCÉ UNE FOIS APRÈS LA CORRECTION.
+// Un message éclair disparaît au clic suivant et laisse la journée cassée
+// sans témoin ; celui-ci reste tant que la journée l'est, et il apparaît
+// aussi devant quelqu'un qui n'a rien corrigé du tout.
+//
+// Coût : un getJourneeCalcul() par (employé, journée) affichée, mis en cache
+// dans l'objet — la même méthode sert déjà la colonne Écart, ligne à ligne.
+// ─────────────────────────────────────────────────────────────────────
+$detecteur   = new DolipointageEvent($db);
+$jours_vides = [];
+$vus_jv      = [];
+
+foreach ($events as $ev_jv) {
+    if (!empty($ev_jv->deleted) || !empty($ev_jv->corrected)) { continue; }
+    $ymd_jv = substr((string) (!empty($ev_jv->pointage_dt) ? $ev_jv->pointage_dt : $ev_jv->date_creation), 0, 10);
+    if ($ymd_jv === '') { continue; }
+    $cle_jv = (int) $ev_jv->fk_user . '|' . $ymd_jv;
+    if (isset($vus_jv[$cle_jv])) { continue; }
+    $vus_jv[$cle_jv] = true;
+
+    $calc_jv = $detecteur->getJourneeCalcul((int) $ev_jv->fk_user, $ymd_jv);
+    if (!empty($calc_jv['paires']) && (int) $calc_jv['travaille'] === 0) {
+        $jours_vides[] = [
+            'nom'  => trim($ev_jv->firstname . ' ' . $ev_jv->lastname) ?: ('Employé #' . $ev_jv->fk_user),
+            'ymd'  => $ymd_jv,
+            'user' => (int) $ev_jv->fk_user,
+        ];
+    }
+}
+
+if (!empty($jours_vides)) {
+    print '<div style="background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #b91c1c;'
+        . 'border-radius:8px;padding:12px 16px;margin-bottom:16px;">';
+    print '<div style="font-size:13px;font-weight:700;color:#b91c1c;margin-bottom:6px;">'
+        . 'Journée sans aucune session complète — zéro heure comptée</div>';
+    foreach ($jours_vides as $jv) {
+        print '<div style="font-size:13px;color:#7f1d1d;line-height:1.7;">'
+            . dol_escape_htmltag($jv['nom']) . ' — ' . dol_print_date(strtotime($jv['ymd']), 'day')
+            . '</div>';
+    }
+    print '<div style="font-size:11px;color:#9b6a6a;margin-top:8px;">'
+        . 'Une entrée et sa sortie doivent porter la même section. Tant qu\'elles diffèrent, '
+        . 'les pointages sont enregistrés mais la journée ne compte aucune heure.</div>';
+    print '</div>';
+}
+
 // ── Tableau des pointages ─────────────────────────────────────────────
 if (empty($events)) {
     print '<div class="opacitymedium" style="text-align:center;padding:40px;">'
@@ -754,7 +820,8 @@ print '</td>';
                 . ' onclick="openCorrection(' . $ev->rowid . ',\''
                 . dol_escape_js(dol_print_date($ts, '%Y-%m-%d') . 'T' . dol_print_date($ts, '%H:%M')) . '\','
                 . '\'' . $ev->type_pointage . '\','
-                . '\'' . dol_escape_js($nom) . '\',' . $ev_ctx . '); return false;">'
+                . '\'' . dol_escape_js($nom) . '\',' . $ev_ctx . ','
+                . '\'' . dol_escape_js($ev->section) . '\'); return false;">'
                 . 'Corriger</a>';
             print '<a href="#" class="butActionDelete" style="font-size:12px;padding:4px 8px;margin-left:4px;"'
                 . ' onclick="openSuppression(' . (int) $ev->rowid . ',\'' . dol_escape_js($nom) . '\','
@@ -827,6 +894,19 @@ print '<select name="nouveau_type" id="modal-type" class="flat minwidth150">';
 print '<option value="IN">Entrée</option>';
 print '<option value="OUT">Sortie</option>';
 print '</select>';
+print '</td></tr>';
+
+// Section — D-11. Elle porte l'appariement des sessions : une sortie ne
+// trouve son entrée que dans SA section. La laisser hors du formulaire
+// rendait certaines journées irréparables autrement qu'en SQL.
+print '<tr><td><b>Section</b></td><td>';
+print '<select name="nouvelle_section" id="modal-section" class="flat minwidth150">';
+print '<option value="UNIQUE">Journée</option>';
+print '<option value="MATIN">Matin</option>';
+print '<option value="APREM">Après-midi</option>';
+print '</select>';
+print '<div class="opacitymedium" style="font-size:11px;margin-top:4px;">'
+    . 'Une entrée et sa sortie doivent porter la même section.</div>';
 print '</td></tr>';
 
 // Date/heure
@@ -985,10 +1065,13 @@ function dpRafraichirCorr() {
     document.getElementById('corr-clos-txt').textContent = t;
 }
 
-function openCorrection(id, date, type, nom, clos) {
+function openCorrection(id, date, type, nom, clos, section) {
     document.getElementById('modal-eventid').value = id;
     document.getElementById('modal-title').textContent = 'Corriger le pointage de ' + nom;
     document.getElementById('modal-type').value = type;
+    // La section du pointage visé, transmise par le serveur. Préremplie et non
+    // devinée : la déduire de l'heure rejouerait le défaut qu'on corrige.
+    document.getElementById('modal-section').value = section;
     dpClos = clos || null;
     document.getElementById('corr-clos').style.display = dpClos ? 'block' : 'none';
     document.getElementById('corr-deroger').checked = false;

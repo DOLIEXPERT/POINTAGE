@@ -101,6 +101,9 @@ class DolipointageEvent
     /** @var string|false|null Date du premier événement jamais enregistré. */
     private $cache_premier_evt = null;
 
+    /** @var array Date du premier événement PAR EMPLOYÉ : [fk_user] => 'Y-m-d'|false */
+    private $cache_premier_evt_user = [];
+
     /** @var array Cache des semaines types : [fk_user|scenario] => [jour => créneaux] */
     private $cache_planning = [];
 
@@ -961,30 +964,75 @@ class DolipointageEvent
      * ont été créées. Les lignes sans horodatage (sortie manquante) sont
      * ignorées — elles n'existent qu'après un vrai badgeage.
      *
+     * D-06 — LA BORNE EST CELLE DU SALARIÉ, PAS CELLE DE L'ENTITÉ.
+     *
+     * La première version prenait le MIN sur toute l'entité. Tant que tout le
+     * monde a commencé le même jour c'est sans effet ; dès qu'un salarié arrive
+     * après, ses mois d'avant l'embauche réclament des heures qu'il n'avait
+     * aucun moyen de faire. Même défaut, autre borne.
+     *
+     * ET LE REPLI SUR L'ENTITÉ N'EST PAS UNE COMMODITÉ, C'EST LA RÈGLE.
+     * Un salarié qui n'a JAMAIS badgé n'a pas de borne à lui. Lui en inventer
+     * une — « aucun événement, donc rien n'est suivi » — effacerait toutes ses
+     * absences depuis la mise en service. Or celui-là est précisément celui
+     * dont l'absence est la question. Il garde donc la borne de l'entité, et
+     * son mois se lit comme aujourd'hui.
+     *
+     * LIMITE CONNUE : le module n'a pas de date d'embauche. Un salarié arrivé
+     * après la mise en service et qui n'a jamais badgé affichera toujours des
+     * absences depuis la borne de l'entité. `llx_user.datestartvalidity`
+     * serait la bonne source le jour où elle est renseignée ; elle ne l'est
+     * pas ici, et deviner à sa place serait pire que de ne rien faire.
+     *
+     * @param  int $fk_user Employé, ou 0 pour la borne de l'entité
      * @return string|false 'Y-m-d' du premier événement, false s'il n'y en a aucun
      */
-    private function premierEvenement()
+    private function premierEvenement($fk_user = 0)
     {
         global $conf;
 
-        if ($this->cache_premier_evt !== null) {
-            return $this->cache_premier_evt;
+        $fk_user = (int) $fk_user;
+
+        if ($fk_user > 0) {
+            if (!isset($this->cache_premier_evt_user[$fk_user])) {
+                $this->cache_premier_evt_user[$fk_user] = $this->minPointage($fk_user);
+            }
+            // Jamais badgé : la borne de l'entité, et non « rien n'est suivi ».
+            return ($this->cache_premier_evt_user[$fk_user] !== false)
+                ? $this->cache_premier_evt_user[$fk_user]
+                : $this->premierEvenement(0);
         }
 
-        $this->cache_premier_evt = false;
-        $sql = "SELECT MIN(pointage_dt) AS premier FROM " . MAIN_DB_PREFIX . "dolipointage_events"
-            . " WHERE entity = " . (int) $conf->entity
-            . " AND pointage_dt IS NOT NULL";
-        $res = $this->db->query($sql);
-        if ($res) {
-            $obj = $this->db->fetch_object($res);
-            $this->db->free($res);
-            if (!empty($obj->premier)) {
-                $this->cache_premier_evt = substr($obj->premier, 0, 10);
-            }
+        if ($this->cache_premier_evt === null) {
+            $this->cache_premier_evt = $this->minPointage(0);
         }
 
         return $this->cache_premier_evt;
+    }
+
+    /**
+     * MIN(pointage_dt) sur l'entité, ou sur un employé.
+     *
+     * @param  int $fk_user Employé, ou 0 pour toute l'entité
+     * @return string|false 'Y-m-d', ou false si aucune ligne
+     */
+    private function minPointage($fk_user)
+    {
+        global $conf;
+
+        $sql = "SELECT MIN(pointage_dt) AS premier FROM " . MAIN_DB_PREFIX . "dolipointage_events"
+            . " WHERE entity = " . (int) $conf->entity
+            . " AND pointage_dt IS NOT NULL"
+            . ((int) $fk_user > 0 ? " AND fk_user = " . (int) $fk_user : "");
+
+        $res = $this->db->query($sql);
+        if (!$res) {
+            return false;
+        }
+        $obj = $this->db->fetch_object($res);
+        $this->db->free($res);
+
+        return empty($obj->premier) ? false : substr($obj->premier, 0, 10);
     }
 
     /**
@@ -1080,7 +1128,7 @@ class DolipointageEvent
      * @param  int    $user_id      ID du correcteur
      * @return int                  Nouvel ID créé si OK, -1 si erreur
      */
-    public function corriger($id_event, $nouveau_type, $nouvelle_dt, $motif, $user_id)
+    public function corriger($id_event, $nouveau_type, $nouvelle_dt, $motif, $user_id, $nouvelle_section = null)
     {
         global $conf;
 
@@ -1101,6 +1149,29 @@ class DolipointageEvent
         if (!empty($this->deleted)) {
             $this->error = 'Ce pointage est supprimé. Restaurez-le avant de le corriger.';
             return -1;
+        }
+
+        // D-11 — LA SECTION EST CORRIGEABLE, ET ELLE DOIT L'ÊTRE.
+        //
+        // Elle était recopiée de la ligne d'origine, sans moyen d'y toucher.
+        // Or l'appariement des sessions se fait PAR SECTION : une entrée ne
+        // trouve sa sortie que dans la sienne. Corriger une inversion
+        // entrée/sortie laissait donc les sections en travers des heures, et
+        // la journée tombait à zéro sans un mot.
+        //
+        // Relevé le 07/09/2026 sur une correction réelle : quatre pointages
+        // justes, 5h 05min disparues, et deux UPDATE SQL pour réparer parce
+        // qu'aucun écran ne le permettait.
+        //
+        // NULL veut dire « ne pas y toucher » : les appels existants gardent
+        // exactement leur comportement.
+        $section_finale = $this->section;
+        if ($nouvelle_section !== null) {
+            if (!in_array($nouvelle_section, ['UNIQUE', 'MATIN', 'APREM'], true)) {
+                $this->error = 'Section invalide.';
+                return -1;
+            }
+            $section_finale = $nouvelle_section;
         }
 
         $this->db->begin();
@@ -1128,7 +1199,7 @@ class DolipointageEvent
             . (int) $this->fk_user . ","
             . "'" . $this->db->escape($nouvelle_dt) . "',"
             . "'" . $this->db->escape($nouveau_type) . "',"
-            . "'" . $this->db->escape($this->section) . "',"
+            . "'" . $this->db->escape($section_finale) . "',"
             . "'correction_manuelle',"
             . "0,"       // pas d'anomalie sur la correction
             . "0,"       // corrected=0 car c'est le bon event
@@ -1220,8 +1291,23 @@ class DolipointageEvent
             // Elle ne traite QUE l'avant. Un mois sans badgeage POSTÉRIEUR à
             // la mise en service reste un vrai mois d'absences — c'est une
             // question à poser, pas un artefact à taire.
-            $premier_evt = $this->premierEvenement();
-            $hors_suivi  = ($premier_evt === false) || ($date < $premier_evt);
+            $premier_evt   = $this->premierEvenement($fk_user);
+            $avant_service = ($premier_evt === false) || ($date < $premier_evt);
+
+            // UN CONGÉ VALIDÉ N'EST PAS UNE DÉDUCTION, C'EST UN FAIT SAISI.
+            //
+            // Léo PAGE était en formation la semaine précédant son premier
+            // badgeage. Sans cette exception, ses quatre journées de formation
+            // — déclarées, validées, connues du module — s'affichaient « Non
+            // suivi » sur son propre espace. Le module effaçait de l'écran une
+            // information qu'il détenait.
+            //
+            // La borne existe pour empêcher d'AFFIRMER une absence et un
+            // théorique là où personne ne pouvait badger. Un congé n'est ni
+            // l'un ni l'autre : il ne produit pas d'absence par construction,
+            // et ses heures vont dans minutes_conges, jamais dans le théorique.
+            // AUCUNE LIGNE DE PAIE NE BOUGE — vérifié avant d'écrire ceci.
+            $hors_suivi = $avant_service && empty($calc['conge']);
 
             $statut = 'repos';
             if ($hors_suivi) {
@@ -1669,37 +1755,49 @@ class DolipointageEvent
      * Un pointage supprimé ou corrigé ne compte pas, et ne signale rien : même
      * lecture que la couleur des lignes de la liste.
      *
-     * @param  array $fk_users Employés à considérer (vide = aucun)
-     * @param  int   $jours    Largeur de la fenêtre, aujourd'hui compris
-     * @return array           Lignes ['fk_user','date','motif','libelle',
-     *                         'complement'], la plus récente d'abord
+     * DEUX FACONS D'APPELER, ET ELLES NE DISENT PAS LA MEME CHOSE.
+     * Une liste d'identifiants restreint aux employés de cette liste : c'est ce
+     * que fait le tableau de bord, qui a déjà écarté les comptes hors
+     * périmètre. NULL ne restreint pas : le contrôle du soir veut savoir qui a
+     * badgé hors planning, quel que soit l'écran où cette personne apparaît.
+     * Les deux exclusions de journeeNonPrevue() s'appliquent dans les deux cas.
+     *
+     * @param  array|null $fk_users Employés à considérer, ou NULL pour tous
+     * @param  int        $jours    Largeur de la fenêtre, aujourd'hui compris
+     * @return array                Lignes ['fk_user','nom','date','motif',
+     *                              'libelle','complement'], la plus récente d'abord
      */
     public function journeesNonPrevuesRecentes($fk_users, $jours = 30)
     {
         global $conf;
 
-        $ids = [];
-        foreach ((array) $fk_users as $u) {
-            $u = (int) $u;
-            if ($u > 0) { $ids[$u] = $u; }
-        }
-        if (empty($ids)) {
-            return [];
+        $ids = null;
+        if ($fk_users !== null) {
+            $ids = [];
+            foreach ((array) $fk_users as $u) {
+                $u = (int) $u;
+                if ($u > 0) { $ids[$u] = $u; }
+            }
+            if (empty($ids)) {
+                return [];
+            }
         }
 
         $fin    = dol_print_date(dol_now(), '%Y-%m-%d');
         $debut  = date('Y-m-d', strtotime($fin . ' -' . max(0, (int) $jours - 1) . ' day'));
         $trouve = [];
 
-        $sql = "SELECT DISTINCT fk_user, DATE(pointage_dt) AS jour"
-            . " FROM " . MAIN_DB_PREFIX . "dolipointage_events"
-            . " WHERE entity = " . (int) $conf->entity
-            . " AND pointage_dt IS NOT NULL"
-            . " AND DATE(pointage_dt) BETWEEN '" . $this->db->escape($debut) . "'"
+        $sql = "SELECT DISTINCT e.fk_user, DATE(e.pointage_dt) AS jour,"
+            . " u.firstname, u.lastname"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
+            . " LEFT JOIN " . MAIN_DB_PREFIX . "user u ON u.rowid = e.fk_user"
+            . " WHERE e.entity = " . (int) $conf->entity
+            . " AND e.pointage_dt IS NOT NULL"
+            . " AND DATE(e.pointage_dt) BETWEEN '" . $this->db->escape($debut) . "'"
             . " AND '" . $this->db->escape($fin) . "'"
-            . " AND deleted = 0 AND corrected = 0"
-            . " AND fk_user IN (" . implode(',', $ids) . ")"
-            . " ORDER BY jour DESC, fk_user ASC";
+            . " AND e.deleted = 0 AND e.corrected = 0"
+            . ($ids !== null ? " AND e.fk_user IN (" . implode(',', $ids) . ")" : "")
+            . " ORDER BY jour DESC, e.fk_user ASC";
 
         $res = $this->db->query($sql);
         if (!$res) {
@@ -1708,8 +1806,10 @@ class DolipointageEvent
         while ($obj = $this->db->fetch_object($res)) {
             $np = $this->journeeNonPrevue((int) $obj->fk_user, $obj->jour);
             if ($np !== null) {
+                $nom = trim($obj->firstname . ' ' . $obj->lastname);
                 $trouve[] = [
                     'fk_user'    => (int) $obj->fk_user,
+                    'nom'        => ($nom !== '') ? $nom : ('Employé #' . (int) $obj->fk_user),
                     'date'       => $obj->jour,
                     'motif'      => $np['motif'],
                     'libelle'    => $np['libelle'],
@@ -2430,9 +2530,26 @@ class DolipointageEvent
         // soir, pas les seules lignes créées à l'instant.
         $manquants = $this->listerSortiesManquantes($jour);
 
-        if (empty($manquants)) {
-            $this->output = 'Aucune sortie manquante le ' . dol_print_date(dol_now(), 'day')
-                . ' — aucune alerte envoyée.' . $trou;
+        // LES JOURNÉES NON PRÉVUES DU JOUR — seconde raison de parler.
+        //
+        // Le signalement existe déjà sur deux écrans : la ligne rouge de la
+        // liste, et le bandeau du tableau de bord. Les deux supposent que
+        // quelqu'un ouvre un écran. Un samedi matin, personne n'en ouvre — et
+        // c'est justement le jour où quelqu'un badge hors planning.
+        //
+        // NULL et non la liste des employés : ce message doit nommer quiconque
+        // a badgé hors planning, même une personne que tel ou tel écran
+        // n'affiche pas. Les exclusions (hors périmètre, sans planning) sont
+        // dans journeeNonPrevue() et s'appliquent quand même.
+        //
+        // Fenêtre d'un jour : le message du soir parle du soir. Le rattrapage
+        // sur plusieurs jours est un autre sujet — voir D-10.
+        $hors_planning = $this->journeesNonPrevuesRecentes(null, 1);
+
+        if (empty($manquants) && empty($hors_planning)) {
+            $this->output = 'Rien à signaler le ' . dol_print_date(dol_now(), 'day')
+                . ' — ni sortie manquante, ni pointage hors planning.'
+                . ' Aucune alerte envoyée.' . $trou;
             // ON ENREGISTRE MÊME QUAND IL N'Y A RIEN À DIRE. C'est le passage
             // qui compte, pas l'envoi : sans cette ligne, six soirs calmes
             // laisseraient croire que le contrôle est arrêté depuis six jours.
@@ -2441,6 +2558,7 @@ class DolipointageEvent
                 'resultat'  => 'rien',
                 'envoi'     => false,
                 'manquants' => 0,
+                'hors_plan' => 0,
             ]);
             return 0;
         }
@@ -2454,20 +2572,62 @@ class DolipointageEvent
             $lignes[] = '• ' . $nom . ' — ' . ($libelles[$m['section']] ?? $m['section']);
         }
 
-        $message = '[' . $societe . '] Sorties manquantes du ' . dol_print_date(dol_now(), 'day') . "\n"
-            . implode("\n", $lignes) . "\n"
-            . count($lignes) . ' pointage' . (count($lignes) > 1 ? 's' : '') . ' à régulariser.';
+        $lignes_hp = [];
+        foreach ($hors_planning as $hp) {
+            $lignes_hp[] = '• ' . $hp['nom'] . ' — journée ' . $hp['complement'];
+        }
+
+        // DEUX SECTIONS, ET LE SUJET DIT CE QU'IL Y A DEDANS.
+        //
+        // Quand seules les sorties manquantes sont là, le sujet ne bouge pas
+        // d'un caractère : le client a six mois de messages sous ce libellé, et
+        // peut-être une règle de tri dessus. On ne le change que lorsque le
+        // contenu change vraiment.
+        $jour_txt = dol_print_date(dol_now(), 'day');
+        $blocs    = [];
+
+        if (!empty($lignes)) {
+            $blocs[] = 'Sorties manquantes :' . "\n" . implode("\n", $lignes) . "\n"
+                . count($lignes) . ' pointage' . (count($lignes) > 1 ? 's' : '') . ' à régulariser.';
+        }
+        if (!empty($lignes_hp)) {
+            // La dernière phrase est la règle du client, pas une politesse :
+            // on accepte le pointage. Sans elle, une liste de noms sous un
+            // titre d'alerte se lit comme une liste de fautes.
+            $blocs[] = 'Pointages un jour non prévu :' . "\n" . implode("\n", $lignes_hp) . "\n"
+                . 'Les heures sont comptées normalement. À vous de dire si la journée était justifiée.';
+        }
+
+        if (!empty($lignes) && empty($lignes_hp)) {
+            $titre = 'Sorties manquantes du ' . $jour_txt;
+        } elseif (empty($lignes)) {
+            $titre = 'Pointages hors planning du ' . $jour_txt;
+        } else {
+            $titre = 'Contrôle du soir du ' . $jour_txt;
+        }
+
+        $message = '[' . $societe . '] ' . $titre . "\n\n" . implode("\n\n", $blocs);
 
         // Deux canaux, dans cet ordre de priorité : l'e-mail, qui ne demande
         // aucune configuration supplémentaire puisque Dolibarr sait déjà
         // envoyer, et Telegram, qui apporte la notification immédiate sur le
         // téléphone quand il est configuré. Le contrôle ne dépend plus d'un
         // canal unique : si l'un tombe, l'autre passe.
-        $sujet = '[' . $societe . '] Sorties manquantes du ' . dol_print_date(dol_now(), 'day');
+        $sujet = '[' . $societe . '] ' . $titre;
         $mail  = $this->envoyerEmail($sujet, $message);
         $tg    = $this->envoyerTelegram($message);
 
-        $resume  = count($lignes) . ' sortie(s) manquante(s), dont ' . (int) $nb . ' constatée(s) par ce contrôle. ';
+        // Le résumé est ce qu'on lit dans le journal des travaux planifiés :
+        // il ne doit pas annoncer « 0 sortie manquante » un soir où le message
+        // est parti pour une tout autre raison.
+        $resume = '';
+        if (!empty($lignes)) {
+            $resume .= count($lignes) . ' sortie(s) manquante(s), dont ' . (int) $nb
+                . ' constatée(s) par ce contrôle. ';
+        }
+        if (!empty($lignes_hp)) {
+            $resume .= count($lignes_hp) . ' pointage(s) hors planning. ';
+        }
         $canaux  = [];
         $canaux[] = ($mail === true)
             ? 'e-mail envoyé à ' . ($this->adresseAlerte() ?: '?')
@@ -2487,6 +2647,7 @@ class DolipointageEvent
             'resultat'  => ($mail === true || $tg === true) ? 'envoye' : 'aucun_canal',
             'envoi'     => true,
             'manquants' => count($lignes),
+            'hors_plan' => count($lignes_hp),
             'mail'      => ($mail === true) ? true : (string) $mail,
             'tg'        => ($tg   === true) ? true : (string) $tg,
         ]);
@@ -2496,7 +2657,7 @@ class DolipointageEvent
         // est renseignée. Elle ne reçoit QUE les incidents, et son message ne
         // porte aucun nom de salarié — voir avertirSupervision().
         if ($mail !== true || $tg !== true) {
-            $this->avertirSupervision($mail, $tg, count($lignes));
+            $this->avertirSupervision($mail, $tg, count($lignes) + count($lignes_hp));
         }
 
         // Tant qu'un canal a fonctionné, la mission est remplie : inutile
