@@ -671,12 +671,23 @@ print '</td>';
             }
 
             if ($ev->is_anomaly) {
+                // Les six valeurs que le code peut écrire, et rien de plus :
+                // DOUBLE_IN, NO_IN, HEURE_INCOHERENTE, RETARD,
+                // SECTION_MANQUANTE, SORTIE_MANQUANTE.
+                //
+                // La dernière manquait, et le repli affichait la constante
+                // brute : une pastille « SORTIE_MANQUANTE » en majuscules au
+                // milieu de libellés français, sur l'anomalie la plus coûteuse
+                // de toutes — une journée sans heure de fin. Le libellé repris
+                // est celui que la classe envoie déjà dans le message au
+                // responsable, pour qu'il lise le même mot aux deux endroits.
                 $labels = [
                     'DOUBLE_IN'         => 'Double entrée',
                     'NO_IN'             => 'Sans entrée',
                     'HEURE_INCOHERENTE' => 'Heure incohérente',
                     'RETARD'            => 'Retard',
                     'SECTION_MANQUANTE' => 'Section manquante',
+                    'SORTIE_MANQUANTE'  => 'Sortie manquante',
                 ];
                 $anom_label = $labels[$ev->anomaly_type] ?? $ev->anomaly_type;
                 if (!$rien_a_signaler) { print ' '; }

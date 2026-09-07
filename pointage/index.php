@@ -205,6 +205,32 @@ $total_retards  = 0;
 // méthode ne relance aucune requête par jour.
 $dp_moteur = new DolipointageEvent($db);
 
+// ─────────────────────────────────────────────────────────────────────
+// JOURNÉES NON PRÉVUES — LES TRENTE DERNIERS JOURS
+//
+// Demande de Christophe DUCROS, 07/09/2026 : le pointage est accepté, mais
+// il doit se voir. La ligne rouge de la liste ne suffit pas — il faut aller
+// la chercher, et le filtre « anomalies uniquement » ne la ramène pas, ces
+// journées n'étant pas des anomalies de badgeage.
+//
+// FENÊTRE DE TRENTE JOURS, ET NON DEPUIS TOUJOURS. La ligne de la liste,
+// elle, reste pour toujours : c'est un fait, et un récapitulatif imprimé
+// dans six mois doit encore le montrer. Mais une alerte qu'on ne peut pas
+// fermer — il n'y a pas de verdict, le client l'a écarté — cesse d'être lue
+// si elle ne s'éteint jamais.
+//
+// Elle ne suit pas le mois affiché : c'est un fait du jour, pas un cumul.
+// Reculer d'un mois dans le tableau de bord ne change pas ce bandeau.
+// ─────────────────────────────────────────────────────────────────────
+$alertes_np = [];
+$noms_np    = [];
+foreach ($employees as $emp_np) {
+    $noms_np[(int) $emp_np->rowid] = trim($emp_np->firstname . ' ' . $emp_np->lastname);
+}
+if (!empty($noms_np)) {
+    $alertes_np = $dp_moteur->journeesNonPrevuesRecentes(array_keys($noms_np), 30);
+}
+
 // Les justifications du mois, pour tous les employés à la fois. Une requête
 // par employé dans la boucle ci-dessous ferait un aller-retour par personne
 // pour une information qui tient dans un seul balayage d'index.
@@ -383,6 +409,12 @@ print <<<CSS
 .dp-kpi-val.v-warn{color:#b45309}
 .dp-kpi-note{font-size:13px;color:#bbb;margin-top:5px}
 .dp-legend{display:flex;gap:16px;margin-bottom:12px;flex-wrap:wrap}
+.dp-alerte{background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #b91c1c;
+           border-radius:8px;padding:10px 14px;margin-bottom:14px}
+.dp-alerte-t{font-size:12px;font-weight:700;color:#b91c1c;margin-bottom:6px}
+.dp-alerte-l{font-size:12px;color:#7f1d1d;line-height:1.7}
+.dp-alerte-l a{color:#7f1d1d;text-decoration:underline}
+.dp-alerte-n{font-size:11px;color:#9b6a6a;margin-top:6px}
 .dp-leg-item{display:flex;align-items:center;gap:6px;font-size:14px;color:#666}
 .dp-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
 .dp-dot-green{background:#16a34a}
@@ -766,6 +798,47 @@ print '<div class="dp-divider"></div>';
 
 // ── Présence du jour ─────────────────────────────────────────────────
 print '<div class="dp-section">Présence aujourd\'hui — '.dol_print_date(dol_now(),'day').'</div>';
+
+// ── Bandeau des journées non prévues ─────────────────────────────────
+//
+// EN TÊTE DU BLOC, avant les pastilles de présence : le chef doit le voir
+// sans le chercher. Il n'apparaît que s'il y a quelque chose à dire — un
+// bandeau permanent qui annonce « rien » finit par ne plus être lu.
+//
+// La phrase ne porte AUCUN pronom. Le module ne connaît pas le genre de ses
+// salariés, et « alors qu'il est en congé » sur Karine VIAL serait faux.
+// « Maxime NEDELLEC a pointé aujourd\'hui, un jour de congé » dit la même
+// chose et ne se trompe sur personne.
+if (!empty($alertes_np)) {
+    print '<div class="dp-alerte">';
+    print '<div class="dp-alerte-t">Pointage un jour non prévu</div>';
+    foreach ($alertes_np as $a_np) {
+        $nom_np = isset($noms_np[$a_np['fk_user']])
+            ? $noms_np[$a_np['fk_user']]
+            : 'Employé #' . $a_np['fk_user'];
+
+        $quand_np = ($a_np['date'] === $today_ymd)
+            ? 'aujourd\'hui'
+            : 'le ' . dol_print_date(strtotime($a_np['date']), 'day');
+
+        // Le lien mène là où l'on agit : la journée de l'intéressé dans la
+        // liste des pointages, où Corriger et Supprimer sont à portée.
+        $lien_np = DOL_URL_ROOT . '/custom/dolipointage/pointage/list.php'
+            . '?filter_user=' . (int) $a_np['fk_user']
+            . '&filter_date=' . urlencode($a_np['date'])
+            . '&filter_scope=jour';
+
+        print '<div class="dp-alerte-l">'
+            . '<a href="' . dol_escape_htmltag($lien_np) . '">'
+            . dol_escape_htmltag($nom_np) . ' a pointé ' . dol_escape_htmltag($quand_np)
+            . ', un jour ' . dol_escape_htmltag($a_np['complement']) . '.'
+            . '</a></div>';
+    }
+    print '<div class="dp-alerte-n">Les trente derniers jours. '
+        . 'Les heures sont comptées normalement : ce signalement ne les touche pas.</div>';
+    print '</div>';
+}
+
 print '<div class="dp-legend">';
 print '<div class="dp-leg-item"><span class="dp-dot dp-dot-green"></span>En atelier ('.$nb_presents_today.')</div>';
 // « Parti » et non « Sorti » : à midi, la personne est partie en pause et

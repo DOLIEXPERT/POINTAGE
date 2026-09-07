@@ -285,6 +285,10 @@ tr.me-cg  td{background:#eef6ff}
          border-radius:8px;padding:10px 14px;margin-bottom:16px}
 .me-repli{font-size:12px;color:#6b7280;background:#f9fafb;border:1px solid #e5e7eb;
           border-radius:8px;padding:10px 14px;margin-bottom:16px}
+.me-hp{font-size:12px;color:#7f1d1d;background:#fef2f2;border:1px solid #fecaca;
+       border-left:4px solid #b91c1c;border-radius:8px;padding:10px 14px;margin-bottom:16px}
+.me-hp b{color:#b91c1c}
+.me-hp .n{color:#9b6a6a;margin-top:6px;font-size:11px}
 </style>
 CSS;
 
@@ -338,6 +342,36 @@ if ($sur_repli) {
         . dolipointage_format_duration(480) . ' par jour ouvré, et non un horaire convenu. '
         . 'Aucun retard ni aucun dépassement n\'est calculé tant que votre planning '
         . 'n\'est pas renseigné.</div>';
+}
+
+// ── Bandeau : vous avez pointé un jour qui n'était pas prévu ──────────
+//
+// Le salarié doit le savoir, et par lui-même : c'est peut-être LUI qui s'est
+// trompé de jour. Le lui apprendre par son responsable, trois jours plus
+// tard, coûte une explication qui n'aurait pas eu lieu d'être.
+//
+// MÊME FENÊTRE DE TRENTE JOURS QUE LE TABLEAU DE BORD, pour que les deux
+// écrans ne se contredisent jamais sur ce qu'ils montrent.
+//
+// LA DERNIÈRE PHRASE N'EST PAS DE LA POLITESSE. Un bandeau rouge sur son
+// propre espace fait craindre au salarié que la journée ne soit pas comptée.
+// Elle l'est — c'est toute la décision du client : on accepte le pointage.
+// Le taire ici ferait dire à l'écran le contraire de la règle.
+$np_recentes = $moteur->journeesNonPrevuesRecentes([$fk_user], 30);
+if (!empty($np_recentes)) {
+    print '<div class="me-hp">';
+    foreach ($np_recentes as $np) {
+        $quand_np = ($np['date'] === $today_ymd)
+            ? 'aujourd\'hui'
+            : 'le ' . dol_print_date(strtotime($np['date']), 'day');
+
+        print '<div><b>Vous avez pointé ' . dol_escape_htmltag($quand_np)
+            . ', un jour ' . dol_escape_htmltag($np['complement']) . '.</b> '
+            . 'Voyez votre responsable.</div>';
+    }
+    print '<div class="n">Vos heures sont comptées normalement. '
+        . 'Ce signalement ne les modifie pas.</div>';
+    print '</div>';
 }
 
 // ── Chiffres du mois ──────────────────────────────────────────────────

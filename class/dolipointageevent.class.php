@@ -1549,11 +1549,18 @@ class DolipointageEvent
      * @var array
      */
     private static $libelles_non_prevu = [
-        'CP'        => 'Congé',
-        'RTT'       => 'RTT',
-        'MALADIE'   => 'Arrêt maladie',
-        'FORMATION' => 'Formation',
-        'AUTRE'     => 'Congé (autre)',
+        // 'lbl'   — la pastille de la liste, deux mots au plus
+        // 'compl' — la même chose dans une phrase : « un jour DE CONGÉ »,
+        //           « un jour D'ARRÊT MALADIE ». L'élision interdit de la
+        //           fabriquer à partir du libellé, et les deux écrans qui
+        //           parlent en phrases — tableau de bord et Mon espace — en
+        //           ont besoin de la même.
+        'REPOS'     => ['lbl' => 'Repos',         'compl' => 'sans horaire prévu'],
+        'CP'        => ['lbl' => 'Congé',         'compl' => 'de congé'],
+        'RTT'       => ['lbl' => 'RTT',           'compl' => 'de RTT'],
+        'MALADIE'   => ['lbl' => 'Arrêt maladie', 'compl' => 'd\'arrêt maladie'],
+        'FORMATION' => ['lbl' => 'Formation',     'compl' => 'de formation'],
+        'AUTRE'     => ['lbl' => 'Congé (autre)', 'compl' => 'de congé'],
     ];
 
     /**
@@ -1619,19 +1626,100 @@ class DolipointageEvent
         // au planning. C'est l'arrêt qu'il faut nommer, pas le créneau.
         $type_conge = $this->getCongeJour($fk_user, $date);
         if ($type_conge !== null) {
+            $m = isset(self::$libelles_non_prevu[$type_conge])
+                ? self::$libelles_non_prevu[$type_conge]
+                : self::$libelles_non_prevu['AUTRE'];
+
             return [
-                'motif'   => 'CONGE_' . $type_conge,
-                'libelle' => isset(self::$libelles_non_prevu[$type_conge])
-                    ? self::$libelles_non_prevu[$type_conge]
-                    : self::$libelles_non_prevu['AUTRE'],
+                'motif'      => 'CONGE_' . $type_conge,
+                'libelle'    => $m['lbl'],
+                'complement' => $m['compl'],
             ];
         }
 
         if (empty($planning['planifie'])) {
-            return ['motif' => 'REPOS', 'libelle' => 'Repos'];
+            $m = self::$libelles_non_prevu['REPOS'];
+
+            return [
+                'motif'      => 'REPOS',
+                'libelle'    => $m['lbl'],
+                'complement' => $m['compl'],
+            ];
         }
 
         return null;
+    }
+
+    /**
+     * Les journées non prévues où quelqu'un a effectivement pointé, sur une
+     * fenêtre glissante.
+     *
+     * LA FENÊTRE EST LA RÉPONSE À UNE ALERTE QU'ON NE PEUT PAS FERMER.
+     * Décision du client le 07/09/2026 : la ligne rouge de la liste reste pour
+     * toujours — c'est un fait, et un récapitulatif imprimé dans six mois doit
+     * encore le montrer — mais l'alerte, elle, se borne à trente jours. Une
+     * alerte qui ne s'éteint jamais cesse d'être lue.
+     *
+     * UNE SEULE REQUÊTE, et le reste en mémoire : les journées candidates sont
+     * celles où il existe un pointage, et journeeNonPrevue() ne consulte que
+     * des caches déjà chargés — le scénario est mis en cache une fois par
+     * requête HTTP pour toute l'entité, la semaine type et les congés une fois
+     * par employé.
+     *
+     * Un pointage supprimé ou corrigé ne compte pas, et ne signale rien : même
+     * lecture que la couleur des lignes de la liste.
+     *
+     * @param  array $fk_users Employés à considérer (vide = aucun)
+     * @param  int   $jours    Largeur de la fenêtre, aujourd'hui compris
+     * @return array           Lignes ['fk_user','date','motif','libelle',
+     *                         'complement'], la plus récente d'abord
+     */
+    public function journeesNonPrevuesRecentes($fk_users, $jours = 30)
+    {
+        global $conf;
+
+        $ids = [];
+        foreach ((array) $fk_users as $u) {
+            $u = (int) $u;
+            if ($u > 0) { $ids[$u] = $u; }
+        }
+        if (empty($ids)) {
+            return [];
+        }
+
+        $fin    = dol_print_date(dol_now(), '%Y-%m-%d');
+        $debut  = date('Y-m-d', strtotime($fin . ' -' . max(0, (int) $jours - 1) . ' day'));
+        $trouve = [];
+
+        $sql = "SELECT DISTINCT fk_user, DATE(pointage_dt) AS jour"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_events"
+            . " WHERE entity = " . (int) $conf->entity
+            . " AND pointage_dt IS NOT NULL"
+            . " AND DATE(pointage_dt) BETWEEN '" . $this->db->escape($debut) . "'"
+            . " AND '" . $this->db->escape($fin) . "'"
+            . " AND deleted = 0 AND corrected = 0"
+            . " AND fk_user IN (" . implode(',', $ids) . ")"
+            . " ORDER BY jour DESC, fk_user ASC";
+
+        $res = $this->db->query($sql);
+        if (!$res) {
+            return [];
+        }
+        while ($obj = $this->db->fetch_object($res)) {
+            $np = $this->journeeNonPrevue((int) $obj->fk_user, $obj->jour);
+            if ($np !== null) {
+                $trouve[] = [
+                    'fk_user'    => (int) $obj->fk_user,
+                    'date'       => $obj->jour,
+                    'motif'      => $np['motif'],
+                    'libelle'    => $np['libelle'],
+                    'complement' => $np['complement'],
+                ];
+            }
+        }
+        $this->db->free($res);
+
+        return $trouve;
     }
 
     /**
@@ -1883,8 +1971,20 @@ class DolipointageEvent
             // s'expliquer sur un écart mesuré contre un horaire que personne n'a
             // convenu avec lui n'aurait aucun sens — c'est la règle déjà retenue
             // pour les retards (SEC-20).
+            //
+            // R-04 (a) — ET SUR UNE JOURNÉE SANS CRÉNEAU, PAS DAVANTAGE.
+            // Le théorique y vaut zéro, donc le dépassement valait la journée
+            // entière : le salarié venu dépanner un samedi était sommé de
+            // justifier huit heures. Depuis que ces journées se signalent au
+            // responsable, les réclamer AUSSI au salarié ferait travailler deux
+            // mécanismes sur la même journée — et c'est le mauvais des deux,
+            // celui qui bloque l'intéressé, qui l'emporterait.
+            //
+            // Le dépassement lui-même (heures_sup) n'est pas touché : il reste
+            // le chiffre réel et continue d'alimenter le récapitulatif.
             'hsup_justifiable' => (
                 $planning['source'] !== 'repli'
+                && $planning['planifie']
                 && max(0, $travaille - (int) $planning['minutes']) > $this->seuilHsup($fk_user)
             ),
             // Écart SIGNÉ à l'horaire prévu : positif au-delà, négatif en deçà.
