@@ -212,9 +212,28 @@ if ($fk_user_seul > 0) {
         // « hors_suivi » passe avant : la journée n'a plus de planning, elle
         // serait sinon exportée comme un simple repos et le fichier tairait
         // que le module ne mesurait pas encore.
+        //
+        // Puis « hors_planning », décision du client le 07/09/2026 : « la
+        // colonne Statut existe et porte present, retard, repos ; on y ajoute
+        // la valeur, sans mise en forme. C'est un fichier de calcul, pas un
+        // rapport. » Elle ne se pose que si la personne a pointé — sans quoi
+        // tous les dimanches du fichier la porteraient.
+        //
+        // À CONNAÎTRE : la valeur est EXCLUSIVE. Une journée hors planning ET
+        // en retard sort « hors_planning », pas « retard ». Le retard reste
+        // lisible dans la colonne Écart et dans le total « x abs. / y ret. ».
+        // Une seconde colonne les garderait tous les deux ; elle décalerait le
+        // fichier, et D-03 dit déjà ce que coûte un décalage de colonnes.
         $statut = ($j['statut'] === 'hors_suivi')
             ? 'hors_suivi'
             : ((!$j['planifie'] && $j['minutes'] == 0) ? 'repos' : $j['statut']);
+
+        if ($statut !== 'hors_suivi' && !empty($j['paires'])) {
+            $np_csv = $moteur->journeeNonPrevue($fk_user_seul, $ymd);
+            if ($np_csv !== null) {
+                $statut = 'hors_planning';
+            }
+        }
 
         fputcsv($out, [
             $jours_fr[$j['dow']],

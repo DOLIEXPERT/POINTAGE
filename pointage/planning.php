@@ -217,6 +217,9 @@ print <<<CSS
 .pl-cell-icon{font-size:14px;line-height:1}
 .pl-cell-val{font-size:11px;font-weight:500;line-height:1.3}
 .pl-cell-sub{font-size:10px;opacity:.8}
+/* Marqueur « journée non prévue ». Rouge et discret : il ne remplace
+   pas la valeur de la case, il la qualifie. */
+.pl-hp{font-size:10px;color:#b91c1c;font-weight:600;line-height:1.3;margin-top:2px}
 /* Statuts — la couleur porte sur le conteneur, pas seulement sur la valeur :
    le prévu en hérite et reste lisible sur chaque fond, y compris le rouge
    d'une absence, au lieu d'un gris fixe qui s'y délavait. */
@@ -568,7 +571,23 @@ if ($vue === 'employe') {
         } else {
             print dol_escape_htmltag($jv['statut']);
         }
-        print '</span></td>';
+        print '</span>';
+
+        // JOURNÉE NON PRÉVUE — même marqueur, même vocabulaire qu'en vue
+        // semaine. Sous la pastille et non à sa place : « ✓ Présent » reste
+        // vrai, le marqueur dit que cette journée n'était pas au planning.
+        if (!empty($jv['paires'])) {
+            $np_emp = $moteur->journeeNonPrevue($emp_cible, $ymd_v);
+            if ($np_emp !== null) {
+                // Même règle qu'en vue semaine : la pastille écrit déjà
+                // « Congé (MALADIE) » sur ces journées-là. Le marqueur apporte
+                // le fait qu'elle ne porte pas — il a badgé quand même.
+                print '<div class="pl-hp">'
+                    . ($jv['statut'] === 'conge' ? 'a pointé' : 'jour ' . dol_escape_htmltag($np_emp['complement']))
+                    . '</div>';
+            }
+        }
+        print '</td>';
 
         print '</tr>';
     }
@@ -794,6 +813,9 @@ foreach ($employees as $emp) {
 
         $sub   = '';
         $ecart = null;
+        // La case va-t-elle porter elle-même le libellé du congé ? Si oui, le
+        // marqueur ne doit pas le répéter — voir plus bas.
+        $cell_dit_conge = false;
 
         // MÊME RÈGLE QUE LE MOTEUR : un jour de repos couvert par une période
         // de congés reste un jour de repos. Sans « planifie », cette grille
@@ -805,6 +827,7 @@ foreach ($employees as $emp) {
             $cell_cls = $cg['cls'];
             $val      = $cg['lbl'];
             $prevu    = [];
+            $cell_dit_conge = true;
         } elseif (!$j['planifie'] && $j['travaille'] == 0) {
             // Jour de repos — à ne pas confondre avec une journée planifiée
             // restée sans pointage, qui est une absence.
@@ -860,6 +883,30 @@ foreach ($employees as $emp) {
 
         if ($sub !== '') {
             print '<div class="pl-cell-sub">' . dol_escape_htmltag($sub) . '</div>';
+        }
+
+        // JOURNÉE NON PRÉVUE — le marqueur de la tranche 3.
+        //
+        // Il ne s'affiche QUE si la personne a effectivement pointé : sans
+        // cette condition, tous les dimanches de la grille porteraient
+        // « jour sans horaire prévu », ce qui est vrai et parfaitement inutile.
+        // paires est non vide dès qu'un pointage existe, même sans sortie —
+        // et l'entrée seule un jour d'arrêt maladie est le cas qui compte.
+        //
+        // Même vocabulaire que le tableau de bord et Mon espace : on nomme le
+        // cas, jamais la catégorie. Un seul mot pour une seule chose, sur tous
+        // les écrans.
+        if (!empty($j['paires'])) {
+            $np_sem = $moteur->journeeNonPrevue($uid, $ymd);
+            if ($np_sem !== null) {
+                // QUAND LA CASE NOMME DÉJÀ L'ABSENCE, LE MARQUEUR DIT AUTRE
+                // CHOSE. « Maladie » suivi de « jour d'arrêt maladie » répète
+                // et laisse de côté le seul fait neuf : la personne est venue.
+                // La case nomme l'absence, le marqueur dit qu'il a badgé.
+                print '<div class="pl-hp">'
+                    . ($cell_dit_conge ? 'a pointé' : 'jour ' . dol_escape_htmltag($np_sem['complement']))
+                    . '</div>';
+            }
         }
         if ($ecart !== null && $ecart !== 0) {
             print '<div class="pl-cell-ecart ' . ($ecart > 0 ? 'pl-ecart-plus' : 'pl-ecart-moins') . '">'
