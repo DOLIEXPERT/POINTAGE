@@ -1535,6 +1535,105 @@ class DolipointageEvent
         ];
     }
 
+    // ─────────────────────────────────────────────────────────────────
+    // JOURNÉE NON PRÉVUE AU PLANNING
+    // ─────────────────────────────────────────────────────────────────
+
+    /**
+     * On nomme le cas, pas la catégorie — décision du client le 07/09/2026.
+     *
+     * « Hors planning » est notre vocabulaire, pas celui de l'atelier. Le chef
+     * lit « Maxime · 09:08 · Arrêt maladie » et il comprend en une seconde ;
+     * « HORS_PLANNING » l'obligerait à traduire.
+     *
+     * @var array
+     */
+    private static $libelles_non_prevu = [
+        'CP'        => 'Congé',
+        'RTT'       => 'RTT',
+        'MALADIE'   => 'Arrêt maladie',
+        'FORMATION' => 'Formation',
+        'AUTRE'     => 'Congé (autre)',
+    ];
+
+    /**
+     * La journée était-elle prévue pour cet employé ?
+     *
+     * Question posée par le client le 04/09/2026 : « à quoi sert un planning si
+     * on peut pointer en dehors sans que rien ne le dise ? ». Le module SAIT
+     * déjà que la personne badge hors planning — getCadenceJour() s'en sert
+     * pour deviner combien de badgeages attendre — et il n'en disait rien. Le
+     * point de détection existait ; c'est le signalement qui manquait.
+     *
+     * ELLE NE REGARDE PAS SI LA PERSONNE A POINTÉ, et c'est délibéré. C'est
+     * l'appelant qui tient le pointage : la liste affiche une ligne qui existe,
+     * le tableau de bord regarde la journée en cours. Aller rechercher ici des
+     * événements que l'appelant a déjà sous la main coûterait une requête par
+     * ligne pour une information déjà connue.
+     *
+     * DEUX EXCLUSIONS, ET ELLES SONT LA CONDITION DU DISPOSITIF.
+     *
+     *   - un compte hors périmètre — compte de service, direction — n'est pas
+     *     suivi du tout ;
+     *   - un employé sans aucun planning saisi tombe sur le forfait par défaut :
+     *     « hors planning » n'y a pas de sens, puisqu'il n'y a pas de planning.
+     *
+     * Trois des sept comptes de l'instance de recette sont dans l'un de ces
+     * deux cas. Sans ces exclusions, chacun de leurs badgeages déclencherait
+     * une alerte et le canal serait inutilisable en trois jours.
+     *
+     * RIEN N'EST ÉCRIT EN BASE. La réponse se déduit du planning et des congés
+     * à chaque lecture. Une journée cesse donc d'être signalée dès que le
+     * responsable agit — il supprime le pointage, ou il étend le planning à
+     * partir de cette date — sans qu'aucun écran n'ait à « fermer » quoi que ce
+     * soit, et sans qu'une étiquette puisse déplacer un nombre en silence.
+     *
+     * COÛT : AUCUNE REQUÊTE SUPPLÉMENTAIRE dans la liste des pointages.
+     * getPlanningJour() y est déjà appelée une fois par ligne par ecartEntree(),
+     * et elle est en cache par employé et par date ; getCongeJour() et
+     * getUserConfig() sont en cache par employé.
+     *
+     * @param  int    $fk_user Employé
+     * @param  string $date    Date 'Y-m-d'
+     * @return array|null      ['motif' => 'REPOS'|'CONGE_CP'…, 'libelle' => …]
+     *                         ou null si la journée était prévue
+     */
+    public function journeeNonPrevue($fk_user, $date)
+    {
+        if (empty($fk_user) || empty($date)) {
+            return null;
+        }
+
+        $conf_emp = $this->getUserConfig($fk_user);
+        if (empty($conf_emp['concerne_pointage'])) {
+            return null;
+        }
+
+        $planning = $this->getPlanningJour($fk_user, $date);
+        if ($planning['source'] !== 'planning') {
+            return null;
+        }
+
+        // LE CONGÉ PASSE AVANT LE REPOS, et l'ordre n'est pas indifférent :
+        // quelqu'un peut être en arrêt maladie un jour par ailleurs travaillé
+        // au planning. C'est l'arrêt qu'il faut nommer, pas le créneau.
+        $type_conge = $this->getCongeJour($fk_user, $date);
+        if ($type_conge !== null) {
+            return [
+                'motif'   => 'CONGE_' . $type_conge,
+                'libelle' => isset(self::$libelles_non_prevu[$type_conge])
+                    ? self::$libelles_non_prevu[$type_conge]
+                    : self::$libelles_non_prevu['AUTRE'],
+            ];
+        }
+
+        if (empty($planning['planifie'])) {
+            return ['motif' => 'REPOS', 'libelle' => 'Repos'];
+        }
+
+        return null;
+    }
+
     /**
      * Événements non corrigés d'un employé pour une journée.
      *
@@ -1834,7 +1933,7 @@ class DolipointageEvent
         $sql = "SELECT heure_entree_matin, heure_entree_aprem,"
             . " seuil_retard_matin, seuil_retard_aprem,"
             . " duree_journee, alerte_retard, seuil_hsup,"
-            . " justification_obligatoire"
+            . " justification_obligatoire, concerne_pointage"
             . " FROM " . MAIN_DB_PREFIX . "dolipointage_user_config"
             . " WHERE fk_user = " . (int) $fk_user
             . " AND entity = " . (int) $conf->entity
@@ -1866,6 +1965,15 @@ class DolipointageEvent
                     ($obj->justification_obligatoire === null || $obj->justification_obligatoire === '')
                         ? null
                         : (int) $obj->justification_obligatoire,
+                // MÊME LECTURE QUE LES ÉCRANS : tous filtrent
+                // « IS NULL OR = 1 ». NULL veut dire « dans le périmètre »,
+                // pas « on ne sait pas » — la colonne a été ajoutée sans
+                // valeur pour les lignes existantes, qui sont toutes des
+                // salariés suivis.
+                'concerne_pointage'  =>
+                    ($obj->concerne_pointage === null || $obj->concerne_pointage === '')
+                        ? 1
+                        : (int) $obj->concerne_pointage,
             ];
         }
         if ($res) {
@@ -1885,6 +1993,10 @@ class DolipointageEvent
             // plus. Même valeur, même lecture — un employé sans ligne se
             // comporte exactement comme un employé dont la colonne est NULL.
             'justification_obligatoire' => null,
+            // Aucune ligne : l'employé est suivi. C'est la lecture des écrans
+            // depuis l'origine, et l'inverse ferait disparaître du pointage
+            // quiconque n'a pas encore de configuration.
+            'concerne_pointage'         => 1,
         ];
     }
 

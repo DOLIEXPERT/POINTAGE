@@ -532,6 +532,28 @@ if (empty($events)) {
         $nom = trim($ev->firstname . ' ' . $ev->lastname) ?: 'Employé #' . $ev->fk_user;
         $ts  = $db->jdate($ev->pointage_dt);
 
+        // La journée de CE pointage. Une sortie manquante n'a pas d'horodatage
+        // et se rattache à sa journée par date_creation, comme dans le moteur.
+        // Calculée ici parce que trois choses en dépendent plus bas : la
+        // journée non prévue, la clôture du mois, et la fenêtre de correction.
+        $ymd_ev = substr((string) (!empty($ev->pointage_dt) ? $ev->pointage_dt : $ev->date_creation), 0, 10);
+
+        // LA JOURNÉE ÉTAIT-ELLE PRÉVUE POUR LUI ?
+        //
+        // Demande du client, 07/09/2026 : « accepter le pointage, mais qu'il
+        // soit bien indiqué en rouge gras dans la liste des pointages que
+        // celui-ci est en alerte ». La réponse sert deux fois — la teinte de la
+        // ligne et le libellé de la colonne Statut — donc on la calcule une
+        // fois. Elle ne coûte aucune requête de plus : getPlanningJour() est
+        // déjà appelée pour la colonne Écart, et elle est en cache.
+        //
+        // Un pointage supprimé ou corrigé ne compte plus : il ne se signale pas
+        // non plus.
+        $non_prevu = null;
+        if (!$ev->deleted && !$ev->corrected) {
+            $non_prevu = $calculateur->journeeNonPrevue($ev->fk_user, $ymd_ev);
+        }
+
         // Couleur de la ligne. La suppression prime sur tout le reste :
         // un pointage supprimé ne compte plus, son anomalie éventuelle non plus.
         $row_style = '';
@@ -539,7 +561,7 @@ if (empty($events)) {
             $row_style = 'style="opacity:.45;text-decoration:line-through;background:#f2f2f2;"';
         } elseif ($ev->corrected) {
             $row_style = 'style="opacity:.55;text-decoration:line-through;"';
-        } elseif ($ev->is_anomaly) {
+        } elseif ($ev->is_anomaly || $non_prevu !== null) {
             $row_style = 'style="background:#fff0f0;"';
         }
 
@@ -625,18 +647,46 @@ print '</td>';
             print '<span class="badge" style="background:#e8e8e8;color:#555" '
                 . 'title="Corrigé par ' . dol_escape_htmltag($corr_nom) . ' — ' . $ev->correction_note . '">'
                 . 'Corrigé</span>';
-        } elseif ($ev->is_anomaly) {
-            $labels = [
-                'DOUBLE_IN'         => 'Double entrée',
-                'NO_IN'             => 'Sans entrée',
-                'HEURE_INCOHERENTE' => 'Heure incohérente',
-                'RETARD'            => 'Retard',
-                'SECTION_MANQUANTE' => 'Section manquante',
-            ];
-            $anom_label = $labels[$ev->anomaly_type] ?? $ev->anomaly_type;
-            print '<span class="badge badge-danger" title="' . dol_escape_htmltag($anom_label) . '">' . $anom_label . '</span>';
         } else {
-            print '<span class="badge badge-success">OK</span>';
+            // DEUX FAITS DIFFÉRENTS, DEUX PASTILLES — et non un « sinon ».
+            // Un pointage peut être à la fois une double entrée et un badgeage
+            // un jour de congé. Faire de la seconde une branche de la première
+            // masquerait l'une des deux, et ce serait au hasard de l'ordre.
+            $rien_a_signaler = true;
+
+            if ($non_prevu !== null) {
+                // Rouge PLEIN, et le libellé nomme le cas — « Arrêt maladie »
+                // plutôt que la catégorie. Le mot doit dire ce qui s'est passé.
+                //
+                // Premier essai : texte rouge sur fond pâle. À l'écran, sur un
+                // mois entier, il se lisait MOINS FORT que la pastille « OK »,
+                // qui est verte pleine — l'alerte était plus discrète que
+                // « tout va bien ». Toutes les pastilles de cette colonne sont
+                // pleines ; celle-ci doit l'être aussi, sans quoi « en rouge
+                // gras » est respecté à la lettre et manqué en pratique.
+                print '<span class="badge" style="background:#b91c1c;color:#fff;font-weight:700;"'
+                    . ' title="' . dol_escape_htmltag('Pointage un jour non prévu au planning — ' . $non_prevu['libelle']) . '">'
+                    . dol_escape_htmltag($non_prevu['libelle']) . '</span>';
+                $rien_a_signaler = false;
+            }
+
+            if ($ev->is_anomaly) {
+                $labels = [
+                    'DOUBLE_IN'         => 'Double entrée',
+                    'NO_IN'             => 'Sans entrée',
+                    'HEURE_INCOHERENTE' => 'Heure incohérente',
+                    'RETARD'            => 'Retard',
+                    'SECTION_MANQUANTE' => 'Section manquante',
+                ];
+                $anom_label = $labels[$ev->anomaly_type] ?? $ev->anomaly_type;
+                if (!$rien_a_signaler) { print ' '; }
+                print '<span class="badge badge-danger" title="' . dol_escape_htmltag($anom_label) . '">' . $anom_label . '</span>';
+                $rien_a_signaler = false;
+            }
+
+            if ($rien_a_signaler) {
+                print '<span class="badge badge-success">OK</span>';
+            }
         }
         print '</td>';
 
@@ -656,7 +706,7 @@ print '</td>';
 
         // Le mois de CE pointage est-il clos ? Pure arithmétique de dates,
         // aucune requête : tenable même sur les 3 000 lignes du plafond.
-        $ymd_ev   = substr((string) (!empty($ev->pointage_dt) ? $ev->pointage_dt : $ev->date_creation), 0, 10);
+        // $ymd_ev est calculée en tête de boucle.
         $ev_clos  = ($ymd_ev !== '' && !dolipointage_mois_ouvert($ymd_ev));
         $ev_ctx   = 'null';
         if ($ev_clos) {
