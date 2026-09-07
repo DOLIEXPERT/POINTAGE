@@ -356,6 +356,25 @@ foreach ($employees as $emp) {
             $today_conge[$uid]  = $j_today['conge'];
         } elseif (empty($j_today['planifie'])) {
             $today_status[$uid] = 'repos';
+        } elseif (($j_today['source'] ?? '') === 'repli') {
+            // D-08 — ON NE DÉCLARE PAS ABSENT QUELQU'UN DONT ON IGNORE
+            // L'HORAIRE.
+            //
+            // Sans planning saisi, le moteur retombe sur un forfait par défaut
+            // du lundi au vendredi. La journée est donc « planifiée », et cette
+            // branche écrivait « Absent » — une absence mesurée contre un
+            // horaire que personne n'a convenu avec l'intéressé.
+            //
+            // Tout le reste du module refuse déjà ce jugement :
+            // hsup_justifiable et retard_justifiable sont désactivés sur le
+            // repli, Mon espace porte un bandeau qui le dit en toutes lettres,
+            // et la vue employé écrit « forfait par défaut ». Le tableau de
+            // bord était le seul écran à trancher sans le dire.
+            //
+            // Le samedi et le dimanche ne passent pas ici : le repli les laisse
+            // non planifiés, ils tombent en « Repos » à la branche précédente,
+            // et c'est juste.
+            $today_status[$uid] = 'sans_planning';
         } else {
             $today_status[$uid] = 'absent';
         }
@@ -368,6 +387,9 @@ $nb_partis_today   = count(array_filter($today_status, fn($s) => $s === 'parti')
 $nb_absents_today  = count(array_filter($today_status, fn($s) => $s === 'absent'));
 $nb_repos_today    = count(array_filter($today_status, fn($s) => $s === 'repos'));
 $nb_conges_today   = count(array_filter($today_status, fn($s) => $s === 'conge'));
+// Ceux-là sortent du compteur « Absent » : il ne compte plus que les absences
+// établies contre un horaire convenu.
+$nb_sans_plan_today = count(array_filter($today_status, fn($s) => $s === 'sans_planning'));
 
 // ─────────────────────────────────────────────────────────────────────
 // LABELS MOIS
@@ -422,6 +444,9 @@ print <<<CSS
 .dp-dot-gray{background:#d1d5db}
 .dp-dot-pale{background:#f3f4f6;border:1px solid #d1d5db;box-sizing:border-box}
 .dp-dot-violet{background:#7e22ce}
+/* Creux, et non plein : les autres pastilles disent un etat, celle-ci
+   dit qu'on n'en connait pas. */
+.dp-dot-forfait{background:#fff;border:2px solid #d97706;box-sizing:border-box}
 .dp-pills{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:28px}
 .dp-pill{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid #e5e7eb;border-radius:8px;background:#fff;cursor:pointer;text-decoration:none}
 .dp-pill:hover{background:#f9fafb}
@@ -851,6 +876,12 @@ print '<div class="dp-leg-item"><span class="dp-dot dp-dot-gray"></span>Absent (
 // jour de semaine est en soi une information.
 print '<div class="dp-leg-item"><span class="dp-dot dp-dot-pale"></span>Repos ('.$nb_repos_today.')</div>';
 print '<div class="dp-leg-item"><span class="dp-dot dp-dot-violet"></span>Congé ('.$nb_conges_today.')</div>';
+// Montré même à zéro, comme les deux précédents — et ici c'est une sentinelle :
+// le jour où un salarié est créé sans que son planning soit saisi, ce compteur
+// quitte le zéro et personne n'a à le chercher.
+print '<div class="dp-leg-item" title="Aucun horaire saisi pour eux : le module '
+    . 'retombe sur un forfait par défaut, et ne peut pas dire s\'ils sont absents.">'
+    . '<span class="dp-dot dp-dot-forfait"></span>Sans planning ('.$nb_sans_plan_today.')</div>';
 print '</div>';
 
 print '<div class="dp-pills">';
@@ -886,6 +917,9 @@ foreach ($employees as $emp) {
     } elseif ($statut === 'repos') {
         $dot = 'dp-dot-pale';
         $sub = 'Repos';
+    } elseif ($statut === 'sans_planning') {
+        $dot = 'dp-dot-forfait';
+        $sub = 'Sans planning';
     } else {
         $dot = 'dp-dot-gray';
         $sub = 'Absent';
