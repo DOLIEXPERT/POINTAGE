@@ -402,6 +402,17 @@ llxHeader('', 'Liste des pointages — DOLIPOINTAGE', '');
 print '<style>
 .list-emp-cell{display:flex;align-items:center;gap:9px}
 .list-av{width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:#fff;flex-shrink:0}
+/* Cellules d une ligne annulee. Le barre porte sur la CELLULE, pas sur la
+   ligne : voir le commentaire du style de ligne.
+   Et la seconde regle n est pas un doublon. Les pastilles Type et Section
+   sont en display:inline-block, et le barre d un ancetre ne se propage PAS
+   dans une boite inline-block — c est la meme regle CSS qui avait rendu le
+   correctif du 4.37.f sans effet, vue de l autre cote. Il faut donc le poser
+   sur la pastille elle-meme. */
+td.dp-annule{opacity:.55;text-decoration:line-through}
+td.dp-annule .badge{text-decoration:line-through}
+td.dp-supprime{opacity:.45;text-decoration:line-through}
+td.dp-supprime .badge{text-decoration:line-through}
 </style>';
 
 print load_fiche_titre('Liste des pointages', '', 'dolipointage@dolipointage');
@@ -622,11 +633,29 @@ if (empty($events)) {
 
         // Couleur de la ligne. La suppression prime sur tout le reste :
         // un pointage supprimé ne compte plus, son anomalie éventuelle non plus.
-        $row_style = '';
+        //
+        // LE BARRÉ N'EST PLUS SUR LA LIGNE, ET IL NE POUVAIT PAS Y RESTER.
+        //
+        // « text-decoration » posé sur un ancêtre est TRACÉ À TRAVERS ses
+        // descendants : un « text-decoration:none » plus bas ne l'efface pas.
+        // C'est une règle de CSS, pas un réglage. Le correctif du 4.37.f
+        // écrivait pourtant « text-decoration:none;opacity:1 » sur le motif —
+        // du code juste à lire, sans effet à l'écran, et le motif restait rayé.
+        //
+        // Le barré descend donc maintenant sur les SEULES cellules qui portent
+        // une valeur annulée : l'heure, l'écart, le type et la section. Les
+        // colonnes qui DOCUMENTENT la ligne — l'employé, la date, le statut,
+        // l'origine et le motif — ne sont ni barrées ni atténuées. Le motif
+        // n'est pas annulé : c'est la seule chose vraie de la ligne, il dit
+        // pourquoi et par qui. Rayer l'explication d'une suppression, c'est
+        // barrer le message avec le messager.
+        $row_style   = '';
+        $cell_annule = '';
         if ($ev->deleted) {
-            $row_style = 'style="opacity:.45;text-decoration:line-through;background:#f2f2f2;"';
+            $row_style   = 'style="background:#f2f2f2;"';
+            $cell_annule = ' dp-supprime';
         } elseif ($ev->corrected) {
-            $row_style = 'style="opacity:.55;text-decoration:line-through;"';
+            $cell_annule = ' dp-annule';
         } elseif ($ev->is_anomaly || $non_prevu !== null) {
             $row_style = 'style="background:#fff0f0;"';
         }
@@ -661,7 +690,7 @@ print '</td>';
         }
 
         // Heure
-        print '<td class="center">';
+        print '<td class="center' . $cell_annule . '">';
         if (empty($ev->pointage_dt) || $ev->pointage_dt === null) {
             print '<span class="opacitymedium">—</span>';
         } else {
@@ -681,7 +710,7 @@ print '</td>';
         // Deux libellés distincts, et non le même appliqué deux fois : sur une
         // sortie, « 18 min de retard » en rouge dirait le contraire de ce qui
         // s'est passé. Voir dolipointage_ecart_sortie_label().
-        print '<td class="center">';
+        print '<td class="center' . $cell_annule . '">';
         if ($ev->deleted) {
             print '<span class="opacitymedium">&mdash;</span>';
         } elseif ($ev->type_pointage === 'IN') {
@@ -694,10 +723,10 @@ print '</td>';
         print '</td>';
 
         // Type
-        print '<td class="center">' . dolipointage_type_label($ev->type_pointage) . '</td>';
+        print '<td class="center' . $cell_annule . '">' . dolipointage_type_label($ev->type_pointage) . '</td>';
 
         // Section
-        print '<td class="center">' . dolipointage_section_label($ev->section) . '</td>';
+        print '<td class="center' . $cell_annule . '">' . dolipointage_section_label($ev->section) . '</td>';
 
         // Statut
         print '<td class="center">';
@@ -773,7 +802,16 @@ print '</td>';
         // pour la mise en page et complet en infobulle. Décider à la place du
         // lecteur — « pointeuse », « téléphone » — reviendrait à déduire d'une
         // chaîne que n'importe qui peut écrire.
-        print '<td class="center"><small class="opacitymedium">' . dol_escape_htmltag($ev->ip_address ?: '—') . '</small>';
+        // L'ORIGINE N'EST PAS ANNULÉE NON PLUS. « correction_manuelle » dit
+        // d'où vient la ligne — un fait, pas une valeur qui aurait cessé
+        // d'être vraie. Elle reste donc lisible, et l'underscore de la valeur
+        // stockée ne se lit pas à l'écran : un espace suffit, la base ne
+        // change pas.
+        $origine_txt = $ev->ip_address ?: '—';
+        if ($origine_txt === 'correction_manuelle') {
+            $origine_txt = 'correction manuelle';
+        }
+        print '<td class="center"><small class="opacitymedium">' . dol_escape_htmltag($origine_txt) . '</small>';
         if (!empty($ev->user_agent)) {
             print '<br><small class="opacitymedium" style="font-size:10px"'
                 . ' title="' . dol_escape_htmltag($ev->user_agent) . '">'
@@ -851,15 +889,17 @@ print '</td>';
         // transparence avec celle de la ligne, faisant de la note l'element
         // le moins lisible de tous, alors que c'est le seul qu'on vienne y
         // lire.
+        //
+        // Le « text-decoration:none » qui figurait ici n'a jamais rien pu
+        // effacer — voir le commentaire du style de ligne. Ce qui rend le
+        // motif lisible, c'est que la ligne ne porte plus le barré.
         if ($ev->deletion_note) {
-            print '<span style="font-size:11px;display:block;margin-top:2px;'
-                . 'text-decoration:none;opacity:1;color:#5a5a5a;"'
+            print '<span style="font-size:11px;display:block;margin-top:2px;color:#5a5a5a;"'
                 . ' title="' . dol_escape_htmltag($ev->deletion_note) . '">'
                 . dol_escape_htmltag(dol_trunc($ev->deletion_note, 40)) . '</span>';
         }
         if ($ev->corrected && $ev->correction_note) {
-            print '<span style="font-size:11px;display:block;margin-top:2px;'
-                . 'text-decoration:none;opacity:1;color:#5a5a5a;"'
+            print '<span style="font-size:11px;display:block;margin-top:2px;color:#5a5a5a;"'
                 . ' title="' . dol_escape_htmltag($ev->correction_note) . '">'
                 . dol_escape_htmltag(substr($ev->correction_note, 0, 40)) . (strlen($ev->correction_note) > 40 ? '…' : '')
                 . '</span>';
