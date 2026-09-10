@@ -543,9 +543,10 @@ print '</div>';
 // Coût : un getJourneeCalcul() par (employé, journée) affichée, mis en cache
 // dans l'objet — la même méthode sert déjà la colonne Écart, ligne à ligne.
 // ─────────────────────────────────────────────────────────────────────
-$detecteur   = new DolipointageEvent($db);
-$jours_vides = [];
-$vus_jv      = [];
+$detecteur    = new DolipointageEvent($db);
+$jours_vides  = [];
+$jours_cheval = [];
+$vus_jv       = [];
 
 foreach ($events as $ev_jv) {
     if (!empty($ev_jv->deleted) || !empty($ev_jv->corrected)) { continue; }
@@ -555,8 +556,50 @@ foreach ($events as $ev_jv) {
     if (isset($vus_jv[$cle_jv])) { continue; }
     $vus_jv[$cle_jv] = true;
 
-    $calc_jv = $detecteur->getJourneeCalcul((int) $ev_jv->fk_user, $ymd_jv);
-    if (!empty($calc_jv['paires']) && (int) $calc_jv['travaille'] === 0) {
+    // LA SIGNATURE EST UNE SORTIE ORPHELINE, PAS UNE JOURNÉE À ZÉRO.
+    //
+    // Première version : « des pointages et aucune session close ». Elle a
+    // parlé pour la première fois en production le 08/09, sur une journée
+    // ENCORE EN COURS — Guillaume BRETIN entré à 05:58, sortie du matin
+    // manquante, rentré à 14:01, toujours à l'atelier à 18h. Sa journée
+    // n'était pas cassée, elle n'était pas finie.
+    //
+    // Et la même liste portait la preuve : Léo PAGE avait exactement la même
+    // sortie du matin manquante et n'était PAS signalé — au seul motif qu'il
+    // était ressorti à 14:12. La règle ne mesurait donc pas « journée cassée »
+    // mais « aucune session close pour l'instant », ce qui sur une journée
+    // vivante veut dire « il est encore là ». Même famille que R-13.
+    //
+    // Le défaut que ce bandeau existe pour attraper a une signature propre :
+    // UNE SORTIE DONT LA SECTION N'A PAS D'ENTRÉE AVANT ELLE. C'est ce que
+    // produit une correction qui met les sections en travers — le 02/09,
+    // l'après-midi portait deux sorties et aucune entrée. Une entrée restée
+    // ouverte, elle, est une journée en cours ou une sortie oubliée, et elle
+    // est déjà signalée deux fois : « Sortie manquante » dans cette liste, et
+    // le message du soir.
+    //
+    // L'appariement ne conserve pas les sorties rejetées, mais il n'en a pas
+    // besoin : une section présente dans les paires dont l'entrée est nulle NE
+    // PEUT venir que d'une sortie orpheline — la section n'est créée que par un
+    // événement, et un événement d'entrée aurait rempli la case.
+    //
+    // Aucune règle de date : la signature vaut aujourd'hui comme hier.
+    $calc_jv   = $detecteur->getJourneeCalcul((int) $ev_jv->fk_user, $ymd_jv);
+    $orpheline = false;
+    foreach ($calc_jv['paires'] as $paire_jv) {
+        if ($paire_jv['IN'] === null) { $orpheline = true; break; }
+    }
+    // B-02 — la session qui enjambe la pause, relevée dans la même passe :
+    // le calcul de la journée est déjà fait, elle ne coûte rien de plus.
+    if (!empty($calc_jv['session_cheval'])) {
+        $jours_cheval[] = [
+            'nom'  => trim($ev_jv->firstname . ' ' . $ev_jv->lastname) ?: ('Employé #' . $ev_jv->fk_user),
+            'ymd'  => $ymd_jv,
+            'user' => (int) $ev_jv->fk_user,
+        ];
+    }
+
+    if ($orpheline) {
         $jours_vides[] = [
             'nom'  => trim($ev_jv->firstname . ' ' . $ev_jv->lastname) ?: ('Employé #' . $ev_jv->fk_user),
             'ymd'  => $ymd_jv,
@@ -568,16 +611,49 @@ foreach ($events as $ev_jv) {
 if (!empty($jours_vides)) {
     print '<div style="background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #b91c1c;'
         . 'border-radius:8px;padding:12px 16px;margin-bottom:16px;">';
+    // Le titre ne dit plus « zéro heure comptée » : une journée peut avoir une
+    // session close le matin ET une sortie orpheline l'après-midi. Elle compte
+    // alors des heures, et il en manque quand même.
     print '<div style="font-size:13px;font-weight:700;color:#b91c1c;margin-bottom:6px;">'
-        . 'Journée sans aucune session complète — zéro heure comptée</div>';
+        . 'Sortie sans entrée — des heures ne sont pas comptées</div>';
     foreach ($jours_vides as $jv) {
         print '<div style="font-size:13px;color:#7f1d1d;line-height:1.7;">'
             . dol_escape_htmltag($jv['nom']) . ' — ' . dol_print_date(strtotime($jv['ymd']), 'day')
             . '</div>';
     }
     print '<div style="font-size:11px;color:#9b6a6a;margin-top:8px;">'
-        . 'Une entrée et sa sortie doivent porter la même section. Tant qu\'elles diffèrent, '
-        . 'les pointages sont enregistrés mais la journée ne compte aucune heure.</div>';
+        . 'Une sortie porte une section où aucune entrée ne l\'a précédée. Les pointages '
+        . 'sont enregistrés, mais cette session ne compte aucune heure — une entrée et sa '
+        . 'sortie doivent porter la même section.</div>';
+    print '</div>';
+}
+
+// ── B-02 — SESSION À CHEVAL SUR LA PAUSE ─────────────────────────────
+//
+// Ce bandeau EST le remplaçant du saut retiré du badgeage le 09/09/2026.
+// Avant, un oubli de sortie à midi produisait une « sortie manquante » —
+// voyante, listée, envoyée le soir. Le saut parti, la journée se referme sur
+// une longue session d'allure normale : sans ce constat, l'oubli deviendrait
+// muet, et une erreur muette sur des heures de paie est pire qu'une erreur
+// voyante.
+//
+// IL N'ACCUSE PAS ET IL NE CORRIGE RIEN. Une session qui couvre la coupure du
+// midi peut être une journée réellement travaillée sans interruption. Le
+// module dit ce qu'il voit, le responsable tranche.
+if (!empty($jours_cheval)) {
+    print '<div style="background:#fffbeb;border:1px solid #fde68a;border-left:4px solid #b45309;'
+        . 'border-radius:8px;padding:12px 16px;margin-bottom:16px;">';
+    print '<div style="font-size:13px;font-weight:700;color:#b45309;margin-bottom:6px;">'
+        . 'Session à cheval sur la pause</div>';
+    foreach ($jours_cheval as $jc) {
+        print '<div style="font-size:13px;color:#7c4a03;line-height:1.7;">'
+            . dol_escape_htmltag($jc['nom']) . ' — ' . dol_print_date(strtotime($jc['ymd']), 'day')
+            . '</div>';
+    }
+    print '<div style="font-size:11px;color:#9a7b4f;margin-top:8px;">'
+        . 'Une entrée et sa sortie encadrent la coupure du midi. Soit la journée a été '
+        . 'travaillée sans interruption, soit un badgeage de midi manque — les heures '
+        . 'comptées vont d\'un bout à l\'autre.</div>';
     print '</div>';
 }
 

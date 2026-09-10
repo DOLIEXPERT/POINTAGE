@@ -1017,12 +1017,108 @@ function dolipointage_motif_mois_ferme($date)
 define('DOLIPOINTAGE_CLE_ETAT_CONTROLE', 'CONTROLE_SOIR_ETAT');
 
 /**
+ * Clé de l'état des badges refusés pour double présentation — B-03.
+ *
+ * MÊME EMPLACEMENT QUE L'ÉTAT DU CONTRÔLE DU SOIR, et pour la même raison :
+ * c'est un état de diagnostic, pas une donnée de paie. Il n'a pas sa place dans
+ * la table des pointages — y écrire une ligne serait exactement ce qu'on vient
+ * de retirer du badgeage : inventer un événement qui n'a pas eu lieu.
+ *
+ * Pas de migration : la table de configuration existe et porte déjà l'état du
+ * contrôle du soir sous la même forme.
+ */
+define('DOLIPOINTAGE_CLE_REFUS_DELAI', 'REFUS_DELAI_ETAT');
+
+/**
+ * Nombre de refus conservés. Au-delà, les plus anciens sortent.
+ *
+ * C'est une trace de diagnostic — « est-ce que ça arrive souvent, et à qui » —
+ * et non un journal. Vingt lignes suffisent à répondre ; mille rendraient la
+ * valeur illisible et la ligne de configuration énorme.
+ */
+define('DOLIPOINTAGE_REFUS_DELAI_MAX', 20);
+
+/**
  * Lit l'état du dernier passage du contrôle du soir.
  *
  * @param  DoliDB   $db     Base
  * @param  int|null $entity Entité, celle du contexte par défaut
  * @return array|null       L'état, ou null si le contrôle n'a jamais tourné
  */
+/**
+ * Les derniers badges refusés faute de délai — B-03.
+ *
+ * @param  DoliDB   $db
+ * @param  int|null $entity
+ * @return array            Liste de ['dt','fk_user','secondes'], la plus récente d'abord
+ */
+function dolipointage_refus_delai_lire($db, $entity = null)
+{
+    global $conf;
+    if ($entity === null) { $entity = $conf->entity; }
+
+    $sql = "SELECT param_value FROM " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " WHERE param_key = '" . $db->escape(DOLIPOINTAGE_CLE_REFUS_DELAI) . "'"
+        . " AND entity = " . (int) $entity . " LIMIT 1";
+
+    $res = $db->query($sql);
+    if (!$res || $db->num_rows($res) === 0) {
+        if ($res) { $db->free($res); }
+        return [];
+    }
+    $obj = $db->fetch_object($res);
+    $db->free($res);
+
+    $liste = json_decode((string) $obj->param_value, true);
+
+    return is_array($liste) ? $liste : [];
+}
+
+/**
+ * Consigne un badge refusé faute de délai — B-03.
+ *
+ * Le plus récent en tête, la liste plafonnée. Le refus n'est PAS un événement de
+ * pointage : il n'a pas eu lieu, et rien ne doit laisser croire le contraire.
+ *
+ * @param  DoliDB   $db
+ * @param  int      $fk_user
+ * @param  int      $secondes  Écart avec le badge précédent
+ * @param  int|null $entity
+ * @return bool
+ */
+function dolipointage_refus_delai_ecrire($db, $fk_user, $secondes, $entity = null)
+{
+    global $conf;
+    if ($entity === null) { $entity = $conf->entity; }
+
+    $liste = dolipointage_refus_delai_lire($db, $entity);
+    array_unshift($liste, [
+        'dt'       => dol_print_date(dol_now(), '%Y-%m-%d %H:%M:%S'),
+        'fk_user'  => (int) $fk_user,
+        'secondes' => (int) $secondes,
+    ]);
+    $liste = array_slice($liste, 0, DOLIPOINTAGE_REFUS_DELAI_MAX);
+
+    $valeur = json_encode($liste, JSON_UNESCAPED_UNICODE);
+    $cle    = $db->escape(DOLIPOINTAGE_CLE_REFUS_DELAI);
+
+    $res    = $db->query("SELECT rowid FROM " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " WHERE param_key = '" . $cle . "' AND entity = " . (int) $entity . " LIMIT 1");
+    $existe = ($res && $db->num_rows($res) > 0);
+    if ($res) { $db->free($res); }
+
+    if ($existe) {
+        return (bool) $db->query("UPDATE " . MAIN_DB_PREFIX . "dolipointage_config"
+            . " SET param_value = '" . $db->escape($valeur) . "'"
+            . " WHERE param_key = '" . $cle . "' AND entity = " . (int) $entity);
+    }
+
+    return (bool) $db->query("INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " (entity, param_key, param_value, date_creation) VALUES ("
+        . (int) $entity . ", '" . $cle . "', '" . $db->escape($valeur) . "', '"
+        . $db->idate(dol_now()) . "')");
+}
+
 function dolipointage_etat_controle_lire($db, $entity = null)
 {
     global $conf;

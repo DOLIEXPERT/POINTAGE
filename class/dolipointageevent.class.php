@@ -157,6 +157,54 @@ class DolipointageEvent
             return -1;
         }
 
+        // ── B-03 — DÉLAI MINIMUM ENTRE DEUX BADGES ────────────────
+        //
+        // Il n'en existait aucun, sur aucun des deux chemins. Deux
+        // présentations à une minute d'intervalle faisaient valoir UNE MINUTE
+        // à la matinée — le second badge prenant le type suivant de la
+        // séquence — et décalaient toute la journée. Sur un horaire continu,
+        // elles fermaient la journée en une minute, définitivement.
+        //
+        // Le cas n'est pas théorique : quelqu'un qui n'est pas sûr d'avoir
+        // badgé recommence, et un lecteur peut relire un badge.
+        //
+        // ICI ET NON DANS LES DEUX PAGES PUBLIQUES : c'est le seul endroit par
+        // lequel les deux chemins passent. Le poser en amont l'aurait laissé à
+        // écrire deux fois, et à oublier une fois.
+        //
+        // Le refus n'est pas muet — les deux appelants affichent $this->error —
+        // et il laisse une trace, sans quoi on remplacerait un silence par un
+        // autre (Q-07). Cette trace n'est PAS un pointage : le badge a été
+        // refusé, il n'a pas eu lieu.
+        $delai_min = getDolGlobalInt('DOLIPOINTAGE_DELAI_MIN_BADGE', 120);
+        if ($delai_min > 0) {
+            $sql_prec = "SELECT MAX(pointage_dt) AS dernier FROM " . MAIN_DB_PREFIX . "dolipointage_events"
+                . " WHERE fk_user = " . (int) $fk_user
+                . " AND entity = " . (int) $conf->entity
+                . " AND pointage_dt IS NOT NULL"
+                . " AND deleted = 0 AND corrected = 0";
+
+            $res_prec = $this->db->query($sql_prec);
+            if ($res_prec) {
+                $o_prec = $this->db->fetch_object($res_prec);
+                $this->db->free($res_prec);
+
+                if (!empty($o_prec->dernier)) {
+                    $ts_prec = $this->db->jdate($o_prec->dernier);
+                    $ecart   = $now - $ts_prec;
+
+                    if ($ts_prec && $ecart >= 0 && $ecart < $delai_min) {
+                        dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+                        dolipointage_refus_delai_ecrire($this->db, $fk_user, $ecart);
+
+                        $this->error = 'Badge déjà enregistré il y a ' . (int) $ecart . ' secondes.';
+
+                        return -1;
+                    }
+                }
+            }
+        }
+
         // ── Vérification de la cohérence (règles métier) ──────────
         $coherence = $this->checkCoherence($fk_user, $type, $section, $now);
         $is_anomaly  = (int) $coherence['anomaly'];
@@ -342,17 +390,35 @@ class DolipointageEvent
             if (!in_array('IN_MATIN', $done)) {
                 return ['type' => 'IN',  'section' => 'MATIN', 'label' => 'Entrée — Matin'];
             }
-            // MODIFICATION 2 — Si OUT_MATIN manquant ET heure >= heure_entree_aprem
-            // → enregistre anomalie SORTIE_MANQUANTE et saute à IN_APREM
+            // B-01 — L'ORDRE SEUL DÉCIDE. RETIRÉ LE 09/09/2026.
+            //
+            // Ici se trouvait un saut : si la sortie du matin manquait et que
+            // l'heure avait dépassé le début du second créneau, le module
+            // ÉCRIVAIT une sortie manquante et proposait une entrée
+            // d'après-midi.
+            //
+            // Il protégeait une vraie chose — l'oubli de midi, qui sans lui
+            // fait payer la pause. Mais il tranchait sur l'horloge, et
+            // l'horloge est ambiguë : un départ tardif et un retour de pause
+            // se présentent dans la même fenêtre. Le 08/09/2026, Léo PAGE a
+            // badgé sa sortie de midi à 13:24, vingt-quatre minutes après sa
+            // bascule ; le module l'a prise pour une arrivée, tout son
+            // après-midi s'est inversé, et sa journée valait 48 minutes. Pire,
+            // les quatre clés étant alors posées, la pointeuse lui répondait
+            // « journée terminée » : il ne pouvait plus badger son départ.
+            //
+            // Le même jour, Guillaume BRETIN est parti à 14:01, une minute
+            // après sa bascule, d'un poste du matin : même méprise. Ce sont les
+            // DEUX SEULES fois où le saut a joué en septembre, et deux fois il
+            // a pris un départ pour un retour. Aucune donnée de production ne
+            // montre un oubli de midi qu'il aurait protégé (mesures du
+            // 10/09/2026).
+            //
+            // CE QUE LE SAUT RENDAIT VISIBLE N'EST PAS PERDU : une session qui
+            // enjambe la pause est désormais CONSTATÉE (voir session_cheval
+            // dans getJourneeCalcul) au lieu d'être corrigée d'office. On
+            // n'écrit pas d'événement, on constate.
             if (!in_array('OUT_MATIN', $done)) {
-                $ts_aprem = strtotime($today . ' ' . $cadence['bascule']);
-                $now_ts   = dol_now();
-
-                if ($now_ts >= $ts_aprem) {
-                    // Enregistre l'anomalie SORTIE_MANQUANTE pour OUT_MATIN
-                    $this->createSortieManquante($fk_user, 'MATIN', $today);
-                    return ['type' => 'IN', 'section' => 'APREM', 'label' => 'Entrée — Après-midi'];
-                }
                 return ['type' => 'OUT', 'section' => 'MATIN', 'label' => 'Sortie — Matin'];
             }
             if (!in_array('IN_APREM', $done)) {
@@ -1361,6 +1427,7 @@ class DolipointageEvent
                 'creneaux'   => $hors_suivi ? []    : $calc['creneaux'],
                 'theorique'  => $hors_suivi ? 0     : (int) $calc['theorique'],
                 'minutes'    => $calc['travaille'],
+                'session_cheval' => !empty($calc['session_cheval']),
                 'sections'   => $calc['sections'],
                 'paires'     => $calc['paires'],
                 'complet'    => $calc['complet'],
@@ -1823,6 +1890,69 @@ class DolipointageEvent
     }
 
     /**
+     * Les sessions qui enjambent la pause, sur une fenêtre glissante — B-02.
+     *
+     * Même forme que journeesNonPrevuesRecentes(), et pour la même raison :
+     * les journées candidates sont celles où quelqu'un a pointé, et le calcul
+     * de la journée est déjà en cache.
+     *
+     * @param  array|null $fk_users Employés à considérer, ou NULL pour tous
+     * @param  int        $jours    Largeur de la fenêtre, aujourd'hui compris
+     * @return array                Lignes ['fk_user','nom','date']
+     */
+    public function sessionsAChevalRecentes($fk_users = null, $jours = 1)
+    {
+        global $conf;
+
+        $ids = null;
+        if ($fk_users !== null) {
+            $ids = [];
+            foreach ((array) $fk_users as $u) {
+                $u = (int) $u;
+                if ($u > 0) { $ids[$u] = $u; }
+            }
+            if (empty($ids)) {
+                return [];
+            }
+        }
+
+        $fin    = dol_print_date(dol_now(), '%Y-%m-%d');
+        $debut  = date('Y-m-d', strtotime($fin . ' -' . max(0, (int) $jours - 1) . ' day'));
+        $trouve = [];
+
+        $sql = "SELECT DISTINCT e.fk_user, DATE(e.pointage_dt) AS jour,"
+            . " u.firstname, u.lastname"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
+            . " LEFT JOIN " . MAIN_DB_PREFIX . "user u ON u.rowid = e.fk_user"
+            . " WHERE e.entity = " . (int) $conf->entity
+            . " AND e.pointage_dt IS NOT NULL"
+            . " AND DATE(e.pointage_dt) BETWEEN '" . $this->db->escape($debut) . "'"
+            . " AND '" . $this->db->escape($fin) . "'"
+            . " AND e.deleted = 0 AND e.corrected = 0"
+            . ($ids !== null ? " AND e.fk_user IN (" . implode(',', $ids) . ")" : "")
+            . " ORDER BY jour DESC, e.fk_user ASC";
+
+        $res = $this->db->query($sql);
+        if (!$res) {
+            return [];
+        }
+        while ($obj = $this->db->fetch_object($res)) {
+            $calc = $this->getJourneeCalcul((int) $obj->fk_user, $obj->jour);
+            if (!empty($calc['session_cheval'])) {
+                $nom = trim($obj->firstname . ' ' . $obj->lastname);
+                $trouve[] = [
+                    'fk_user' => (int) $obj->fk_user,
+                    'nom'     => ($nom !== '') ? $nom : ('Employé #' . (int) $obj->fk_user),
+                    'date'    => $obj->jour,
+                ];
+            }
+        }
+        $this->db->free($res);
+
+        return $trouve;
+    }
+
+    /**
      * Événements non corrigés d'un employé pour une journée.
      *
      * @param  int    $fk_user Employé
@@ -2039,7 +2169,38 @@ class DolipointageEvent
             }
         }
 
+        // ── B-02 — UNE SESSION QUI ENJAMBE LA PAUSE ──────────────────────
+        //
+        // C'est la moitié utile du saut retiré en B-01, rendue sous la forme
+        // d'un CONSTAT. Le saut rendait l'oubli de midi visible en fabriquant
+        // une sortie ; sans lui, une matinée de 8h 03min aurait l'air normale
+        // et plus rien ne la signalerait. On échangerait une erreur voyante
+        // contre une erreur muette, ce qui est pire.
+        //
+        // La règle : sur une journée à deux créneaux, une session qui commence
+        // avant la fin du premier ET se termine après le début du second
+        // couvre la coupure. Soit la personne a réellement travaillé sans
+        // s'arrêter, soit elle a oublié de badger à midi — dans les deux cas
+        // le responsable doit regarder, et dans aucun le module ne doit
+        // trancher à sa place.
+        $session_cheval = false;
+        if ($planning['source'] === 'planning' && count($planning['creneaux']) >= 2) {
+            $fin_c1   = strtotime($date . ' ' . $planning['creneaux'][0]['fin']);
+            $debut_c2 = strtotime($date . ' ' . $planning['creneaux'][1]['debut']);
+
+            if ($fin_c1 && $debut_c2) {
+                foreach ($paires as $p_ch) {
+                    if ($p_ch['IN'] !== null && $p_ch['OUT'] !== null
+                        && $p_ch['IN'] < $fin_c1 && $p_ch['OUT'] > $debut_c2) {
+                        $session_cheval = true;
+                        break;
+                    }
+                }
+            }
+        }
+
         return [
+            'session_cheval' => $session_cheval,
             'planifie'   => $planning['planifie'],
             'scenario'   => $planning['scenario'],
             'source'     => $planning['source'],
@@ -2509,6 +2670,17 @@ class DolipointageEvent
             }
         }
 
+        // B-03 — OÙ REPREND LE COMPTE DES REFUS : au dernier refus déjà signalé,
+        // retenu dans l'état ; à défaut, à l'heure du passage précédent. Lu ici,
+        // avant le retour anticipé, parce qu'un passage en échec n'a rien signalé
+        // et doit recopier ce repère tel quel.
+        $refus_deja = '';
+        if (!empty($precedent['refus_jusqua'])) {
+            $refus_deja = (string) $precedent['refus_jusqua'];
+        } elseif (!empty($precedent['dt'])) {
+            $refus_deja = (string) $precedent['dt'];
+        }
+
         $jour = date('Y-m-d');
         $nb   = $this->checkAllSortiesManquantes();
 
@@ -2521,6 +2693,7 @@ class DolipointageEvent
                 'envoi'     => false,
                 'manquants' => 0,
                 'message'   => $this->error,
+                'refus_jusqua' => $refus_deja,
             ]);
             return 1;
         }
@@ -2546,10 +2719,52 @@ class DolipointageEvent
         // sur plusieurs jours est un autre sujet — voir D-10.
         $hors_planning = $this->journeesNonPrevuesRecentes(null, 1);
 
-        if (empty($manquants) && empty($hors_planning)) {
+        // B-02 — les sessions qui enjambent la pause. C'est ce qui remplace le
+        // saut retiré du badgeage : l'oubli de midi ne fabrique plus une sortie,
+        // il se signale ici, le soir, quand la journée est finie et qu'il n'y a
+        // plus rien à deviner.
+        $cheval = $this->sessionsAChevalRecentes(null, 1);
+
+        // B-03 — les badges refusés faute de délai DEPUIS LE PASSAGE PRÉCÉDENT.
+        //
+        // Pas « aujourd'hui » : un refus fait après le passage de 20:00
+        // appartient à sa journée, mais le contrôle du lendemain filtrait sur
+        // le lendemain — il n'était signalé nulle part. Décision du 10/09/2026.
+        //
+        // Le repère est le dernier refus déjà signalé et non l'heure du passage
+        // précédent : un refus tombé pendant les quelques secondes de ce
+        // passage, ou avant un passage en échec, tomberait sinon entre deux
+        // comptes. Les dates sont écrites au même format, '%Y-%m-%d %H:%M:%S',
+        // donc l'ordre des chaînes est celui du temps.
+        //
+        // La trace existe pour répondre à « est-ce que ça arrive, et à qui » ;
+        // sans ce rappel elle ne serait lue par personne, et un état que
+        // personne ne lit ne vaut pas mieux que pas d'état — c'est D-04.
+        dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+        $liste_refus = dolipointage_refus_delai_lire($this->db);
+        $refus_jour  = [];
+        foreach ($liste_refus as $r_del) {
+            if ($refus_deja === '' || strcmp((string) $r_del['dt'], $refus_deja) > 0) {
+                $refus_jour[] = $r_del;
+            }
+        }
+
+        // LA LISTE NE GARDE QUE LES DERNIERS. Pleine, et sans une seule entrée
+        // déjà signalée, elle a pu perdre par le bas des refus jamais comptés :
+        // le nombre est alors un minimum, et le message doit le dire.
+        $refus_sature = (count($liste_refus) >= DOLIPOINTAGE_REFUS_DELAI_MAX
+            && count($refus_jour) === count($liste_refus));
+        $refus_nb_txt = count($refus_jour) . ($refus_sature ? ' ou plus' : '');
+
+        // Le repère du prochain passage : le plus récent des refus signalés ce
+        // soir — la liste est tenue du plus récent au plus ancien — sinon
+        // l'ancien, recopié.
+        $refus_jusqua = !empty($refus_jour) ? (string) $refus_jour[0]['dt'] : $refus_deja;
+
+        if (empty($manquants) && empty($hors_planning) && empty($cheval) && empty($refus_jour)) {
             $this->output = 'Rien à signaler le ' . dol_print_date(dol_now(), 'day')
-                . ' — ni sortie manquante, ni pointage hors planning.'
-                . ' Aucune alerte envoyée.' . $trou;
+                . ' — ni sortie manquante, ni pointage hors planning, ni session'
+                . ' à cheval sur la pause. Aucune alerte envoyée.' . $trou;
             // ON ENREGISTRE MÊME QUAND IL N'Y A RIEN À DIRE. C'est le passage
             // qui compte, pas l'envoi : sans cette ligne, six soirs calmes
             // laisseraient croire que le contrôle est arrêté depuis six jours.
@@ -2559,6 +2774,9 @@ class DolipointageEvent
                 'envoi'     => false,
                 'manquants' => 0,
                 'hors_plan' => 0,
+                'cheval'    => 0,
+                'refus'     => 0,
+                'refus_jusqua' => $refus_jusqua,
             ]);
             return 0;
         }
@@ -2598,10 +2816,44 @@ class DolipointageEvent
                 . 'Les heures sont comptées normalement. À vous de dire si la journée était justifiée.';
         }
 
-        if (!empty($lignes) && empty($lignes_hp)) {
+        $lignes_ch = [];
+        foreach ($cheval as $ch) {
+            $lignes_ch[] = '• ' . $ch['nom'];
+        }
+        if (!empty($lignes_ch)) {
+            $blocs[] = 'Sessions à cheval sur la pause :' . "\n" . implode("\n", $lignes_ch) . "\n"
+                . 'Une entrée et sa sortie encadrent la coupure du midi. Soit la journée a été '
+                . 'travaillée sans interruption, soit un badgeage de midi manque.';
+        }
+
+        if (!empty($refus_jour)) {
+            $blocs[] = 'Badges refusés depuis le contrôle précédent : ' . $refus_nb_txt
+                . ' — deuxième présentation trop rapprochée.' . "\n"
+                . 'Aucune heure perdue : le premier badge avait été enregistré.'
+                . ($refus_sature
+                    ? "\n" . 'La trace ne conserve que les ' . DOLIPOINTAGE_REFUS_DELAI_MAX
+                        . ' derniers : il y en a peut-être eu davantage.'
+                    : '');
+        }
+
+        // LE SUJET NOMME LE CONTENU QUAND IL N'Y EN A QU'UN, et reste
+        // « Contrôle du soir » dès qu'il y en a plusieurs. Un soir de sorties
+        // manquantes seules garde son libellé au caractère près — le client a
+        // des mois de messages sous celui-là, et peut-être une règle de tri.
+        $sortes = 0;
+        if (!empty($lignes))    { $sortes++; }
+        if (!empty($lignes_hp)) { $sortes++; }
+        if (!empty($lignes_ch)) { $sortes++; }
+        if (!empty($refus_jour)) { $sortes++; }
+
+        if ($sortes === 1 && !empty($lignes)) {
             $titre = 'Sorties manquantes du ' . $jour_txt;
-        } elseif (empty($lignes)) {
+        } elseif ($sortes === 1 && !empty($lignes_hp)) {
             $titre = 'Pointages hors planning du ' . $jour_txt;
+        } elseif ($sortes === 1 && !empty($lignes_ch)) {
+            $titre = 'Sessions à cheval sur la pause du ' . $jour_txt;
+        } elseif ($sortes === 1) {
+            $titre = 'Badges refusés du ' . $jour_txt;
         } else {
             $titre = 'Contrôle du soir du ' . $jour_txt;
         }
@@ -2628,6 +2880,12 @@ class DolipointageEvent
         if (!empty($lignes_hp)) {
             $resume .= count($lignes_hp) . ' pointage(s) hors planning. ';
         }
+        if (!empty($lignes_ch)) {
+            $resume .= count($lignes_ch) . ' session(s) à cheval sur la pause. ';
+        }
+        if (!empty($refus_jour)) {
+            $resume .= $refus_nb_txt . ' badge(s) refusé(s) pour délai. ';
+        }
         $canaux  = [];
         $canaux[] = ($mail === true)
             ? 'e-mail envoyé à ' . ($this->adresseAlerte() ?: '?')
@@ -2648,6 +2906,10 @@ class DolipointageEvent
             'envoi'     => true,
             'manquants' => count($lignes),
             'hors_plan' => count($lignes_hp),
+            'cheval'    => count($lignes_ch),
+            'refus'     => count($refus_jour),
+            'refus_sature' => $refus_sature,
+            'refus_jusqua' => $refus_jusqua,
             'mail'      => ($mail === true) ? true : (string) $mail,
             'tg'        => ($tg   === true) ? true : (string) $tg,
         ]);
@@ -2657,7 +2919,8 @@ class DolipointageEvent
         // est renseignée. Elle ne reçoit QUE les incidents, et son message ne
         // porte aucun nom de salarié — voir avertirSupervision().
         if ($mail !== true || $tg !== true) {
-            $this->avertirSupervision($mail, $tg, count($lignes) + count($lignes_hp));
+            $this->avertirSupervision($mail, $tg,
+                count($lignes) + count($lignes_hp) + count($lignes_ch) + count($refus_jour));
         }
 
         // Tant qu'un canal a fonctionné, la mission est remplie : inutile
