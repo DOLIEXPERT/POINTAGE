@@ -453,8 +453,13 @@ print <<<CSS
 .dp-pill-av{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:#fff;flex-shrink:0}
 .dp-pill-name{font-size:15px;color:#111;line-height:1.3}
 .dp-pill-sub{font-size:13px;color:#aaa;margin-top:1px}
-.dp-table-wrap{border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;margin-bottom:28px}
-.dp-table{width:100%;border-collapse:collapse;table-layout:fixed}
+/* SUR PETIT ÉCRAN, LE TABLEAU DÉFILE AU LIEU DE S'ÉCRASER — réunion du 11/09.
+   Largeur fixe par colonne : en dessous de 760 px, chaque colonne devenait trop
+   étroite pour son contenu, et les boutons d'actions débordaient sur la barre
+   de progression. Le cadre garde ses coins arrondis (overflow autre que
+   visible), et c'est lui qui défile, pas la page. */
+.dp-table-wrap{border:1px solid #e5e7eb;border-radius:10px;overflow-x:auto;overflow-y:hidden;margin-bottom:28px}
+.dp-table{width:100%;min-width:760px;border-collapse:collapse;table-layout:fixed}
 .dp-table thead tr{background:#f9fafb}
 .dp-table th{font-size:13px;font-weight:500;color:#aaa;text-transform:uppercase;letter-spacing:.5px;padding:10px 16px;border-bottom:1px solid #e5e7eb}
 .dp-table th.r{text-align:right}
@@ -476,7 +481,13 @@ print <<<CSS
 .dp-bar-pct{font-size:13px;color:#bbb;min-width:28px;text-align:right}
 .dp-btn-sm{font-size:12px;padding:4px 12px;border:1px solid #e5e7eb;border-radius:6px;background:#fff;color:#555;cursor:pointer;text-decoration:none;display:inline-block}
 .dp-btn-sm:hover{background:#f9fafb;color:#111}
-.dp-actions{display:flex;gap:6px;justify-content:flex-end}
+/* LES BOUTONS PASSENT À LA LIGNE, ILS NE DÉBORDENT PLUS — réunion du 11/09.
+   Alignés à droite sans retour à la ligne, ils sortaient de leur cellule PAR
+   LA GAUCHE quand la colonne était trop étroite, et « Pointages », le premier,
+   recouvrait la barre de progression. Plus compacts aussi, mais pas au point
+   de devenir difficiles à toucher au doigt : 28 px de haut environ. */
+.dp-actions{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}
+.dp-actions .butAction{font-size:12px;padding:5px 9px;margin:0;line-height:1.4}
 .dp-shortcuts{display:flex;gap:8px;flex-wrap:wrap;margin-top:24px}
 .dp-shortcut{font-size:13px;padding:7px 14px;border:1px solid #e5e7eb;border-radius:6px;color:#555;text-decoration:none;background:#fff}
 .dp-shortcut:hover{background:#f9fafb;color:#111}
@@ -993,14 +1004,14 @@ $bar_color = '#16a34a';
 $bar_width = min($pct, 100);
 print '<td><div class="dp-bar-wrap"><div class="dp-bar-bg"><div class="dp-bar-fg" style="width:'.$bar_width.'%;background:'.$bar_color.'"></div></div><span class="dp-bar-pct" style="color:'.($pct>100?'#16a34a':'#bbb').'">'.$pct.'%</span></div></td>';
         print '<td><div class="dp-actions">';
-        print '<a href="list.php?filter_user='.$uid.'&filter_date='.date('Y-m-d').'" class="butAction" style="font-size:13px;padding:6px 14px;">Pointages</a>';
-        print '<a href="recap.php?fk_user='.$uid.'&month='.$filter_month.'&year='.$filter_year.'" class="butAction" style="font-size:13px;padding:6px 14px;">PDF</a>';
+        print '<a href="list.php?filter_user='.$uid.'&filter_date='.date('Y-m-d').'" class="butAction">Pointages</a>';
+        print '<a href="recap.php?fk_user='.$uid.'&month='.$filter_month.'&year='.$filter_year.'" class="butAction">PDF</a>';
         // Le même document en CSV — « laisser le choix possible », demande du
         // 26/08. Mêmes journées, mêmes sous-totaux de semaine, mêmes chiffres :
         // c'est le récapitulatif, dans un format qui s'additionne.
         print '<a href="export_csv.php?fk_user='.$uid.'&filter_month='.$filter_month
             . '&filter_year='.$filter_year.'&format='.dol_escape_htmltag($format_export).'"'
-            . ' class="butAction" style="font-size:13px;padding:6px 14px;"'
+            . ' class="butAction"'
             . ' title="Le détail du mois, jour par jour, avec les sous-totaux hebdomadaires">CSV</a>';
         // Paramètres de l'employé : planning prévisionnel et périmètre du pointage
         if ($user->hasRight('dolipointage', 'parametrer_employes')) {

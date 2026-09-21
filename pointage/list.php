@@ -301,11 +301,16 @@ $filter_annule  = GETPOST('filter_annule', 'int');
 // l'année ouvrent la même liste sur une fenêtre plus large, à partir de la
 // même date de référence.
 $filter_scope = GETPOST('filter_scope', 'aZ09');
-if (!in_array($filter_scope, ['jour', 'mois', 'annee'], true)) {
+if (!in_array($filter_scope, ['jour', 'semaine', 'mois', 'annee'], true)) {
     $filter_scope = 'jour';
 }
 
+// LA SEMAINE VA DU LUNDI AU DIMANCHE — demande de la réunion du 11/09/2026.
+// Même borne que les sous-totaux hebdomadaires du récapitulatif et du CSV
+// (« monday this week ») : une semaine lue ici est la même que celle qu'on
+// retrouve sur le document de paie, jour pour jour.
 $ts_ref = strtotime($filter_date) ?: dol_now();
+$ts_lundi = strtotime('monday this week', $ts_ref);
 if ($filter_scope === 'annee') {
     $date_start    = date('Y-01-01', $ts_ref);
     $date_end      = date('Y-12-31', $ts_ref);
@@ -316,6 +321,11 @@ if ($filter_scope === 'annee') {
     $mois_fr_lst   = ['', 'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
                       'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
     $periode_label = $mois_fr_lst[(int) date('n', $ts_ref)] . ' ' . date('Y', $ts_ref);
+} elseif ($filter_scope === 'semaine') {
+    $date_start    = date('Y-m-d', $ts_lundi);
+    $date_end      = date('Y-m-d', strtotime('+6 days', $ts_lundi));
+    $periode_label = 'Semaine ' . (int) date('W', $ts_lundi) . ' — du '
+        . dol_print_date($ts_lundi, 'day') . ' au ' . dol_print_date(strtotime('+6 days', $ts_lundi), 'day');
 } else {
     $date_start    = date('Y-m-d', $ts_ref);
     $date_end      = $date_start;
@@ -430,7 +440,7 @@ print '</div>';
 print '<div>';
 print '<label style="font-weight:bold;margin-right:6px;">Voir :</label>';
 print '<select name="filter_scope" class="flat">';
-foreach (['jour' => 'La journée', 'mois' => 'Le mois', 'annee' => 'L\'année'] as $sc => $lbl) {
+foreach (['jour' => 'La journée', 'semaine' => 'La semaine', 'mois' => 'Le mois', 'annee' => 'L\'année'] as $sc => $lbl) {
     print '<option value="' . $sc . '"' . ($filter_scope === $sc ? ' selected' : '') . '>' . $lbl . '</option>';
 }
 print '</select>';
@@ -480,6 +490,13 @@ if ($filter_scope === 'annee') {
     $date_prev = date('Y-m-d', strtotime('-1 month', strtotime(date('Y-m-01', $ts_ref))));
     $date_next = date('Y-m-d', strtotime('+1 month', strtotime(date('Y-m-01', $ts_ref))));
     $lbl_prev = '◀ Mois préc.'; $lbl_next = 'Mois suiv. ▶'; $lbl_now = 'Ce mois';
+} elseif ($filter_scope === 'semaine') {
+    // Le lundi comme point d'appui, et non la date saisie : sept jours avant
+    // un mercredi retombe sur un mercredi, donc dans la bonne semaine, mais
+    // le lien doit désigner la semaine, pas un jour de celle-ci.
+    $date_prev = date('Y-m-d', strtotime('-7 days', $ts_lundi));
+    $date_next = date('Y-m-d', strtotime('+7 days', $ts_lundi));
+    $lbl_prev = '◀ Semaine préc.'; $lbl_next = 'Semaine suiv. ▶'; $lbl_now = 'Cette semaine';
 } else {
     $date_prev = date('Y-m-d', $ts_ref - 86400);
     $date_next = date('Y-m-d', $ts_ref + 86400);
@@ -659,8 +676,17 @@ if (!empty($jours_cheval)) {
 
 // ── Tableau des pointages ─────────────────────────────────────────────
 if (empty($events)) {
+    // Le message suit la portée choisie. Il disait « pour ce jour » même sur
+    // un mois ou une année vides ; le filtre « La semaine » (réunion du
+    // 11/09/2026) a rendu le défaut visible. Relevé en recette le 21/09.
+    $vide_lbl = [
+        'jour'    => 'pour ce jour',
+        'semaine' => 'pour cette semaine',
+        'mois'    => 'pour ce mois',
+        'annee'   => 'pour cette année',
+    ];
     print '<div class="opacitymedium" style="text-align:center;padding:40px;">'
-        . 'Aucun pointage enregistré pour ce jour.</div>';
+        . 'Aucun pointage enregistré ' . $vide_lbl[$filter_scope] . '.</div>';
 } else {
     print '<div class="div-table-responsive">';
     print '<table class="noborder centpercent">';

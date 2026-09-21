@@ -217,12 +217,25 @@ foreach ($cibles as $uid => $nom) {
                 $etat = 'responsable';
             }
 
+            // LES HORAIRES RÉELLEMENT BADGÉS — demande de la réunion du 11/09/2026.
+            // Les sessions retenues par le calcul, dans l'ordre chronologique
+            // (getJourneeCalcul les trie déjà par heure d'entrée), et non les
+            // badges bruts : ce sont elles qui font le « Réalisé » d'à côté.
+            // Une session sans sortie s'écrit « 13:57-… » ; une sortie sans
+            // entrée n'a rien à afficher ici, elle a son bandeau dans la liste.
+            $badge = [];
+            foreach ($j['paires'] as $p_b) {
+                if (empty($p_b['IN'])) { continue; }
+                $badge[] = date('H:i', $p_b['IN']) . '-' . (!empty($p_b['OUT']) ? date('H:i', $p_b['OUT']) : '…');
+            }
+
             $lignes[] = [
                 'uid'      => $uid,
                 'nom'      => $nom,
                 'ymd'      => $ymd,
                 'type'     => $type,
                 'prevu'    => $j['creneaux'],
+                'badge'    => $badge,
                 'minutes'  => $j['minutes'],
                 'theo'     => $j['theorique'],
                 // L'écart figé prime sur l'écart recalculé : c'est celui sur
@@ -366,7 +379,7 @@ if (empty($lignes)) {
     print '<div class="div-table-responsive">';
     print '<table class="jz-t">';
     print '<thead><tr>';
-    print '<th>Employé</th><th>Jour</th><th>Écart</th><th>Prévu</th><th>Réalisé</th>';
+    print '<th>Employé</th><th>Jour</th><th>Écart</th><th>Prévu</th><th>Badgé</th><th>Réalisé</th>';
     print '<th>Ampleur</th><th>État</th>';
     print '</tr></thead><tbody>';
 
@@ -382,6 +395,7 @@ if (empty($lignes)) {
         // se lit, elle n'est pas un extrait de base.
         print '<td>' . ($l['type'] === 'RETARD' ? 'Retard' : 'Dépassement') . '</td>';
         print '<td class="jz-prevu">' . implode('<br>', array_map('dol_escape_htmltag', $prevu)) . '</td>';
+        print '<td class="jz-prevu">' . (empty($l['badge']) ? '—' : implode('<br>', array_map('dol_escape_htmltag', $l['badge']))) . '</td>';
         print '<td>' . dolipointage_format_duration($l['minutes']) . '</td>';
         // Le retard se compte à l'arrivée, le dépassement sur la journée : le
         // signe « + » n'a de sens que pour le second.
