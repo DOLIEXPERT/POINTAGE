@@ -151,6 +151,12 @@ if ($action === 'corriger' && $user->hasRight('dolipointage', 'corriger')) {
         setEventMessages('Section invalide.', null, 'errors');
     } elseif (empty($nouvelle_dt)) {
         setEventMessages('La date/heure est obligatoire.', null, 'errors');
+    } elseif (str_replace('T', ' ', $nouvelle_dt) . ':00' > dol_print_date(dol_now(), '%Y-%m-%d %H:%M:%S')) {
+        // B-05 — PAS DE DATE FUTURE. Une ligne datée demain rendait le délai
+        // de 120 s inerte jusqu'à cette heure-là (create() compare au dernier
+        // pointage), et annonçait des heures qui n'ont pas encore eu lieu.
+        // Décidé le 21/09/2026, avec l'ajout manuel qui suit la même règle.
+        setEventMessages('La date et l\'heure ne peuvent pas être dans le futur.', null, 'errors');
     } else {
         // Conversion datetime-local → format BDD
         $nouvelle_dt_sql = str_replace('T', ' ', $nouvelle_dt) . ':00';
@@ -209,6 +215,172 @@ if ($action === 'corriger' && $user->hasRight('dolipointage', 'corriger')) {
     header('Location: ' . $_SERVER['PHP_SELF'] . '?filter_user=' . GETPOST('filter_user', 'int')
         . '&filter_date=' . GETPOST('filter_date', 'alphanohtml')
         . '&filter_scope=' . GETPOST('filter_scope', 'aZ09'));
+    exit;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// TRAITEMENT — Ajout manuel d'un pointage — B-17, décidé le 21/09/2026
+// ─────────────────────────────────────────────────────────────────────
+//
+// LA SEULE FAÇON DE RENDRE LES HEURES D'UN JOUR SANS BADGE. Le 14/09/2026 la
+// pointeuse est restée muette : deux salariés n'avaient aucune ligne, et cet
+// écran ne savait que corriger, supprimer ou restaurer.
+//
+// MÊMES RÈGLES QU'UNE CORRECTION — c'est le même geste humain, une heure écrite
+// à la place de la pointeuse : droit « corriger », motif obligatoire, mois clos
+// avec dérogation tracée, pas de date future. Deux règles de plus :
+//   - LE PÉRIMÈTRE. La liste des employés du filtre ne le respecte pas
+//     (constat 4.25) : sans ce contrôle, on créerait des heures qu'aucun écran
+//     n'affiche. La pointeuse NFC refuse ces comptes pour la même raison.
+//   - PAS DE DOUBLON. L'appariement prend la première entrée et la première
+//     sortie de chaque section : une seconde entrée du matin changerait les
+//     heures sans le dire. Changer une heure existante, c'est « Corriger ».
+
+/**
+ * Le salarié est-il actif et dans le périmètre du pointage ?
+ * Même définition que la pointeuse (api_pointer.php, 4bis) : NULL ou 1 le
+ * laisse dedans, seul un 0 explicite l'en sort.
+ *
+ * @param  DoliDB $db
+ * @param  int    $fk_user
+ * @return bool
+ */
+function dp17_dans_perimetre($db, $fk_user)
+{
+    global $conf;
+
+    if ((int) $fk_user <= 0) {
+        return false;
+    }
+    $res = $db->query("SELECT u.rowid FROM " . MAIN_DB_PREFIX . "user u"
+        . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
+        . "   ON c.fk_user = u.rowid AND c.entity = " . (int) $conf->entity
+        . " WHERE u.rowid = " . (int) $fk_user
+        . " AND u.statut = 1 AND u.employee = 1"
+        . " AND u.entity IN (0, " . (int) $conf->entity . ")"
+        . " AND (c.concerne_pointage IS NULL OR c.concerne_pointage <> 0)");
+    $ok = ($res && $db->num_rows($res) > 0);
+    if ($res) { $db->free($res); }
+
+    return $ok;
+}
+
+/**
+ * Les salariés à qui l'on peut ajouter un pointage : actifs, dans le périmètre.
+ *
+ * @param  DoliDB $db
+ * @return array  [rowid => 'Prénom Nom']
+ */
+function dp17_liste_perimetre($db)
+{
+    global $conf;
+
+    $out = [];
+    $res = $db->query("SELECT u.rowid, u.firstname, u.lastname FROM " . MAIN_DB_PREFIX . "user u"
+        . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
+        . "   ON c.fk_user = u.rowid AND c.entity = " . (int) $conf->entity
+        . " WHERE u.statut = 1 AND u.employee = 1"
+        . " AND u.entity IN (0, " . (int) $conf->entity . ")"
+        . " AND (c.concerne_pointage IS NULL OR c.concerne_pointage <> 0)"
+        . " ORDER BY u.lastname ASC, u.firstname ASC");
+    if ($res) {
+        while ($o = $db->fetch_object($res)) {
+            $out[(int) $o->rowid] = trim($o->firstname . ' ' . $o->lastname);
+        }
+        $db->free($res);
+    }
+
+    return $out;
+}
+
+/**
+ * Existe-t-il déjà, ce jour-là, un pointage vivant de même type et même section ?
+ *
+ * @param  DoliDB $db
+ * @param  int    $fk_user
+ * @param  string $type
+ * @param  string $section
+ * @param  string $jour     'Y-m-d'
+ * @return bool
+ */
+function dp17_doublon($db, $fk_user, $type, $section, $jour)
+{
+    global $conf;
+
+    $res = $db->query("SELECT COUNT(*) AS nb FROM " . MAIN_DB_PREFIX . "dolipointage_events"
+        . " WHERE fk_user = " . (int) $fk_user
+        . " AND entity = " . (int) $conf->entity
+        . " AND type_pointage = '" . $db->escape($type) . "'"
+        . " AND section = '" . $db->escape($section) . "'"
+        . " AND pointage_dt IS NOT NULL"
+        . " AND DATE(pointage_dt) = '" . $db->escape($jour) . "'"
+        . " AND deleted = 0 AND corrected = 0");
+    if (!$res) {
+        return false;
+    }
+    $o = $db->fetch_object($res);
+    $db->free($res);
+
+    return ((int) $o->nb > 0);
+}
+
+if ($action === 'ajouter' && $user->hasRight('dolipointage', 'corriger')) {
+    $a_user    = (int) GETPOST('ajout_user', 'int');
+    $motif     = GETPOST('motif', 'alphanohtml');
+    $a_type    = GETPOST('ajout_type', 'aZ');
+    $a_section = GETPOST('ajout_section', 'aZ09');
+    $a_dt      = (string) GETPOST('ajout_dt', 'alphanohtml');
+    $a_dt_sql  = ($a_dt !== '') ? str_replace('T', ' ', $a_dt) . ':00' : '';
+    $a_jour    = substr($a_dt_sql, 0, 10);
+    $deroge    = ((int) GETPOST('deroger', 'int') === 1);
+    $lib_sec   = ['UNIQUE' => 'Journée', 'MATIN' => 'Matin', 'APREM' => 'Après-midi'];
+    $erreur    = '';
+
+    if (!dp17_dans_perimetre($db, $a_user)) {
+        $erreur = 'Ce salarié n\'est pas dans le périmètre du pointage : aucun pointage ne peut lui être ajouté.';
+    } elseif (trim((string) $motif) === '') {
+        $erreur = 'Le motif est obligatoire.';
+    } elseif (!in_array($a_type, ['IN', 'OUT'], true)) {
+        $erreur = 'Type de pointage invalide.';
+    } elseif (!in_array($a_section, ['UNIQUE', 'MATIN', 'APREM'], true)) {
+        $erreur = 'Section invalide.';
+    } elseif (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:00$/', $a_dt_sql)) {
+        $erreur = 'La date et l\'heure sont obligatoires.';
+    } elseif ($a_dt_sql > dol_print_date(dol_now(), '%Y-%m-%d %H:%M:%S')) {
+        $erreur = 'La date et l\'heure ne peuvent pas être dans le futur.';
+    } elseif (dp17_doublon($db, $a_user, $a_type, $a_section, $a_jour)) {
+        $erreur = 'Ce salarié a déjà ' . ($a_type === 'IN' ? 'une entrée' : 'une sortie')
+            . ' en section « ' . $lib_sec[$a_section] . ' » ce jour-là. Pour changer son heure,'
+            . ' utilisez « Corriger » sur la ligne existante.';
+    } elseif (!dolipointage_mois_ouvert($a_jour) && !$deroge) {
+        $m = dp411_mois_clos_texte($a_jour);
+        $erreur = 'Ce pointage tombe dans un mois clos — ' . $m['mois'] . ', fermé depuis le ' . $m['ferme'] . '.'
+            . ' Le récapitulatif de ce mois changera immédiatement — s\'il a été imprimé ou signé,'
+            . ' il cessera d\'être exact. Cochez « Ajouter quand même » pour le faire : votre nom'
+            . ' et la date seront inscrits dans le motif, de façon définitive.';
+    }
+
+    if ($erreur !== '') {
+        setEventMessages($erreur, null, 'errors');
+    } else {
+        if (!dolipointage_mois_ouvert($a_jour)) {
+            $motif = dp411_trace_derogation($motif, $a_jour);
+        }
+        $pointageEvent = new DolipointageEvent($db);
+        $result = $pointageEvent->ajouter($a_user, $a_type, $a_dt_sql, $a_section, $motif, $user->id);
+        if ($result > 0) {
+            setEventMessages('Pointage ajouté (événement #' . $result . ').', null, 'mesgs');
+        } else {
+            setEventMessages('Erreur : ' . $pointageEvent->error, null, 'errors');
+        }
+    }
+
+    // Retour sur la journée visée et le salarié visé : l'effet se voit aussitôt,
+    // bandeaux compris. En cas d'erreur, la même journée, pour recommencer.
+    $retour_user = ($a_user > 0) ? $a_user : (int) GETPOST('filter_user', 'int');
+    $retour_date = ($a_jour !== '') ? $a_jour : (string) GETPOST('filter_date', 'alphanohtml');
+    header('Location: ' . $_SERVER['PHP_SELF'] . '?filter_user=' . $retour_user
+        . '&filter_date=' . urlencode($retour_date) . '&filter_scope=jour');
     exit;
 }
 
@@ -504,6 +676,12 @@ if ($filter_scope === 'annee') {
 }
 $nav = '&filter_user=' . (int) $filter_user . '&filter_scope=' . $filter_scope;
 print '<div style="display:flex;gap:6px;margin-left:auto;">';
+// B-17 — l'ajout manuel, pour qui peut corriger. Il vit ici et non sur une
+// ligne : il sert justement quand la journée n'a AUCUNE ligne.
+if ($user->hasRight('dolipointage', 'corriger')) {
+    print '<a href="#" class="button small" onclick="openAjout(); return false;"'
+        . ' title="Saisir une heure que la pointeuse n\'a pas enregistrée : panne, oubli">+ Ajouter un pointage</a>';
+}
 print '<a href="?filter_date=' . $date_prev . $nav . '" class="button small">' . $lbl_prev . '</a>';
 print '<a href="?filter_date=' . $date_today . $nav . '" class="button small">' . $lbl_now . '</a>';
 if ($date_end < $date_today) {
@@ -1083,6 +1261,94 @@ print '</form>';
 print '</div>';
 print '</div>';
 
+// ── Modal d'ajout manuel — B-17 ──────────────────────────────────────
+if ($user->hasRight('dolipointage', 'corriger')) {
+    $emp_ajout = dp17_liste_perimetre($db);
+
+    print '<div id="modal-ajout" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;'
+        . 'background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center;">';
+    print '<div style="background:#fff;border-radius:16px;padding:28px;max-width:480px;width:90%;margin:20px;">';
+    print '<h3 style="margin-bottom:6px;color:#1B3A6B;">Ajouter un pointage</h3>';
+    print '<div class="opacitymedium" style="font-size:12px;margin-bottom:14px;line-height:1.5;">'
+        . 'Pour une heure que la pointeuse n\'a pas enregistrée : panne, oubli. Pour changer'
+        . ' l\'heure d\'un pointage existant, utilisez « Corriger » sur sa ligne.</div>';
+
+    print '<form id="formAjout" method="POST" action="' . $_SERVER['PHP_SELF'] . '">';
+    print '<input type="hidden" name="token" value="' . newToken() . '">';
+    print '<input type="hidden" name="action" value="ajouter">';
+    print '<input type="hidden" name="filter_user" value="' . (int) $filter_user . '">';
+    print '<input type="hidden" name="filter_date" value="' . dol_escape_htmltag($filter_date) . '">';
+    print '<input type="hidden" name="filter_scope" value="' . dol_escape_htmltag($filter_scope) . '">';
+
+    print '<table class="border centpercent">';
+
+    print '<tr><td style="width:40%"><b>Salarié</b></td><td>';
+    print '<select name="ajout_user" id="ajout-user" class="flat minwidth150">';
+    print '<option value="0">— Choisir —</option>';
+    foreach ($emp_ajout as $uid_a => $nom_a) {
+        print '<option value="' . (int) $uid_a . '"' . ((int) $filter_user === (int) $uid_a ? ' selected' : '') . '>'
+            . dol_escape_htmltag($nom_a) . '</option>';
+    }
+    print '</select>';
+    print '</td></tr>';
+
+    print '<tr><td><b>Type de pointage</b></td><td>';
+    print '<select name="ajout_type" id="ajout-type" class="flat minwidth150">';
+    print '<option value="IN">Entrée</option>';
+    print '<option value="OUT">Sortie</option>';
+    print '</select>';
+    print '</td></tr>';
+
+    print '<tr><td><b>Section</b></td><td>';
+    print '<select name="ajout_section" id="ajout-section" class="flat minwidth150">';
+    print '<option value="MATIN">Matin</option>';
+    print '<option value="APREM">Après-midi</option>';
+    print '<option value="UNIQUE">Journée</option>';
+    print '</select>';
+    print '<div class="opacitymedium" style="font-size:11px;margin-top:4px;">'
+        . 'Une entrée et sa sortie doivent porter la même section.</div>';
+    print '</td></tr>';
+
+    // Aucune heure préremplie : une valeur par défaut serait enregistrée par
+    // mégarde — le piège déjà corrigé dans la fenêtre de correction (24/08).
+    print '<tr><td><b>Date et heure</b></td><td>';
+    print '<input type="datetime-local" name="ajout_dt" id="ajout-dt" class="flat" style="width:200px"'
+        . ' max="' . dol_print_date(dol_now(), '%Y-%m-%dT%H:%M') . '">';
+    print '</td></tr>';
+
+    print '<tr><td><b>Motif <span style="color:red">*</span></b></td><td>';
+    print '<input type="text" name="motif" id="ajout-motif" class="flat minwidth200"'
+        . ' placeholder="Ex : pointeuse en panne le matin" maxlength="500">';
+    print '</td></tr>';
+
+    print '</table>';
+
+    // Aujourd'hui : l'ajout entre dans la séquence de la pointeuse.
+    print '<div id="ajout-jour" style="display:none;margin-top:14px;padding:10px 14px;border-radius:8px;'
+        . 'background:#eef3fb;border:1px solid #ccd9ee;font-size:12px;line-height:1.5;color:#1B3A6B;">'
+        . 'Ce pointage est d\'aujourd\'hui : le prochain badge de ce salarié en tiendra compte.'
+        . ' Une entrée ajoutée ce matin fera proposer une sortie au badge suivant.</div>';
+
+    // Mois clos : le même avertissement et la même case que la correction.
+    print '<div id="ajout-clos" style="display:none;margin-top:14px;padding:12px 14px;border-radius:8px;'
+        . 'background:#fdf3f2;border:1px solid #e6b3ad;font-size:13px;line-height:1.55;color:#7a2018;">';
+    print '<div id="ajout-clos-txt"></div>';
+    print '<label style="display:block;margin-top:10px;font-weight:600;">'
+        . '<input type="checkbox" name="deroger" value="1" id="ajout-deroger"> Ajouter quand même</label>';
+    print '<div style="margin-top:4px;font-size:12px;opacity:.85;">'
+        . 'Votre nom et la date seront inscrits dans le motif, de façon définitive.</div>';
+    print '</div>';
+
+    print '<br>';
+    print '<div style="text-align:right;">';
+    print '<button type="button" onclick="closeAjout()" class="button button-cancel" style="margin-right:8px;">Annuler</button>';
+    print '<button type="submit" class="button button-save" onclick="return checkAjout()">Ajouter le pointage</button>';
+    print '</div>';
+    print '</form>';
+    print '</div>';
+    print '</div>';
+}
+
 // ── Modal de suppression ──────────────────────────────────────────────
 print '<div id="modal-suppression" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;'
     . 'background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center;">';
@@ -1168,6 +1434,13 @@ print '</div>';
 
 llxFooter();
 $db->close();
+?>
+<?php
+// Premier jour encore ouvert à l'écriture : le 1er du mois précédent pendant
+// le délai de grâce, sinon le 1er du mois en cours. Calculé par la même
+// fonction que le serveur, pour que la fenêtre et le refus disent la même chose.
+$dp17_mois_prec = date('Y-m-01', strtotime('first day of last month', dol_now()));
+$dp17_premier   = dolipointage_mois_ouvert($dp17_mois_prec) ? $dp17_mois_prec : date('Y-m-01', dol_now());
 ?>
 <script>
 // Contexte « mois clos » de la ligne visée, ou null. Il vient du serveur,
@@ -1301,4 +1574,54 @@ document.getElementById('modal-restauration').addEventListener('click', function
 // l'utilisateur lit, pendant qu'il le tape.
 document.getElementById('modal-dt').addEventListener('input', dpRafraichirCorr);
 document.getElementById('modal-dt').addEventListener('change', dpRafraichirCorr);
+
+// ── B-17 — ajout manuel ────────────────────────────────────────────────
+var DP17_PREMIER_OUVERT = '<?php print dol_escape_js($dp17_premier); ?>';
+var DP17_AUJOURDHUI     = '<?php print dol_escape_js(dol_print_date(dol_now(), '%Y-%m-%d')); ?>';
+function dpAjoutRafraichir() {
+    var v = document.getElementById('ajout-dt').value;
+    var jour = v ? v.substr(0, 10) : '';
+    var clos = (jour !== '' && jour < DP17_PREMIER_OUVERT);
+    document.getElementById('ajout-clos').style.display = clos ? 'block' : 'none';
+    document.getElementById('ajout-jour').style.display = (jour === DP17_AUJOURDHUI) ? 'block' : 'none';
+    if (clos) {
+        document.getElementById('ajout-clos-txt').textContent = 'Ce pointage tombe en ' + dpMoisDe(v)
+            + ', un mois clos. Le récapitulatif de ce mois changera immédiatement — s\'il a été'
+            + ' imprimé ou signé, il cessera d\'être exact.';
+    }
+}
+function openAjout() {
+    document.getElementById('ajout-dt').value = '';
+    document.getElementById('ajout-motif').value = '';
+    document.getElementById('ajout-deroger').checked = false;
+    dpAjoutRafraichir();
+    document.getElementById('modal-ajout').style.display = 'flex';
+}
+function closeAjout() {
+    document.getElementById('modal-ajout').style.display = 'none';
+}
+function checkAjout() {
+    if (document.getElementById('ajout-user').value === '0') {
+        alert('Choisissez le salarié.');
+        return false;
+    }
+    if (!document.getElementById('ajout-dt').value) {
+        alert('La date et l\'heure sont obligatoires.');
+        return false;
+    }
+    if (!document.getElementById('ajout-motif').value.trim()) {
+        alert('Le motif est obligatoire.');
+        return false;
+    }
+    return true;
+}
+// La fenêtre n'existe que pour qui peut corriger : le script ne doit pas
+// échouer pour les autres.
+if (document.getElementById('modal-ajout')) {
+    document.getElementById('ajout-dt').addEventListener('input', dpAjoutRafraichir);
+    document.getElementById('ajout-dt').addEventListener('change', dpAjoutRafraichir);
+    document.getElementById('modal-ajout').addEventListener('click', function(e) {
+        if (e.target === this) closeAjout();
+    });
+}
 </script>

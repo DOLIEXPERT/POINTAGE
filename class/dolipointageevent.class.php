@@ -1285,14 +1285,134 @@ class DolipointageEvent
 
         // Vérification du retard sur le nouvel événement corrigé
         // On sauvegarde l'ID courant, on pointe sur le nouvel event, on vérifie, on restaure
+        //
+        // SUR LA SECTION CORRIGÉE, et non sur celle d'origine. Depuis D-11, une
+        // correction peut changer la section ; le contrôle jugeait pourtant
+        // l'entrée contre le créneau de l'ANCIENNE section — une entrée
+        // d'après-midi corrigée depuis le matin était mesurée contre 08:30.
+        // Relevé à l'audit B-17 du 21/09/2026.
         if ($nouveau_type === 'IN') {
             $ts_nouvelle = strtotime($nouvelle_dt);
             if ($ts_nouvelle) {
                 $old_id   = $this->id;
                 $this->id = $new_id;
-                $this->checkRetard($this->fk_user, $this->section, $ts_nouvelle);
+                $this->checkRetard($this->fk_user, $section_finale, $ts_nouvelle);
                 $this->id = $old_id;
             }
+        }
+
+        // UNE CORRECTION VERS UNE SORTIE LÈVE LA SORTIE MANQUANTE de sa section,
+        // comme le fait un badge (create()). Sans elle, la journée réparée
+        // gardait son anomalie : c'est ce qui laissait Guillaume BRETIN, le
+        // 08/09, avec deux « sorties manquantes » après une correction juste
+        // (B-08). La ligne corrigée elle-même, si c'était l'anomalie, est déjà
+        // marquée « corrigée » ci-dessus.
+        if ($nouveau_type === 'OUT') {
+            $this->leverSortieManquante($this->fk_user, $section_finale, substr((string) $nouvelle_dt, 0, 10),
+                'Sortie saisie par correction (événement #' . (int) $new_id . ')');
+        }
+
+        return $new_id;
+    }
+
+    /**
+     * Ajoute un pointage à la main — B-17, décidé le 21/09/2026.
+     *
+     * LA SEULE FAÇON DE RENDRE LES HEURES D'UN JOUR SANS BADGE. Le 14/09/2026,
+     * la pointeuse est restée muette : deux salariés n'avaient aucune ligne, et
+     * l'écran ne savait que corriger, supprimer ou restaurer.
+     *
+     * C'EST UNE CORRECTION SANS LIGNE D'ORIGINE, et elle en garde tout : même
+     * INSERT que corriger() — ip_address « correction_manuelle », auteur,
+     * motif —, même contrôle de retard sur une entrée, même levée de la sortie
+     * manquante sur une sortie.
+     *
+     * CE QU'ELLE NE FAIT PAS, et c'est voulu : passer par create(). create()
+     * écrit l'heure du moment, impose le délai de 120 s et prend le type que la
+     * séquence attend. Un ajout porte une heure passée, choisie par le
+     * responsable, et un type qu'il décide.
+     *
+     * Les règles d'écran — périmètre, doublon, mois clos, date future — vivent
+     * dans list.php, comme celles de la correction (voir l'en-tête de list.php).
+     *
+     * @param  int    $fk_user  Salarié
+     * @param  string $type     'IN' ou 'OUT'
+     * @param  string $dt       'Y-m-d H:i:s'
+     * @param  string $section  'UNIQUE', 'MATIN' ou 'APREM'
+     * @param  string $motif    Motif obligatoire
+     * @param  int    $user_id  Auteur
+     * @return int              ID de la ligne créée, -1 si erreur
+     */
+    public function ajouter($fk_user, $type, $dt, $section, $motif, $user_id)
+    {
+        global $conf;
+
+        $motif = trim((string) $motif);
+        if ($motif === '') {
+            $this->error = 'Le motif est obligatoire.';
+            return -1;
+        }
+        if ((int) $fk_user <= 0) {
+            $this->error = 'Salarié invalide.';
+            return -1;
+        }
+        if (!in_array($type, ['IN', 'OUT'], true)) {
+            $this->error = 'Type de pointage invalide.';
+            return -1;
+        }
+        if (!in_array($section, ['UNIQUE', 'MATIN', 'APREM'], true)) {
+            $this->error = 'Section invalide.';
+            return -1;
+        }
+        $ts = strtotime((string) $dt);
+        if (!$ts) {
+            $this->error = 'Date invalide.';
+            return -1;
+        }
+
+        $this->db->begin();
+
+        $sql = "INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_events"
+            . " (entity, fk_user, pointage_dt, type_pointage, section,"
+            . "  ip_address, is_anomaly, corrected, fk_corrected_by, correction_note, date_creation)"
+            . " VALUES ("
+            . (int) $conf->entity . ","
+            . (int) $fk_user . ","
+            . "'" . $this->db->escape($dt) . "',"
+            . "'" . $this->db->escape($type) . "',"
+            . "'" . $this->db->escape($section) . "',"
+            . "'correction_manuelle',"
+            . "0,"
+            . "0,"
+            . (int) $user_id . ","
+            . "'" . $this->db->escape('Ajout manuel — ' . $motif) . "',"
+            . "'" . $this->db->idate(dol_now()) . "'"
+            . ")";
+
+        if (!$this->db->query($sql)) {
+            $this->db->rollback();
+            $this->error = $this->db->lasterror();
+            return -1;
+        }
+
+        $new_id = (int) $this->db->last_insert_id(MAIN_DB_PREFIX . 'dolipointage_events');
+        $this->db->commit();
+
+        $jour = substr((string) $dt, 0, 10);
+
+        if ($type === 'OUT') {
+            $this->leverSortieManquante($fk_user, $section, $jour,
+                'Sortie ajoutée à la main (événement #' . $new_id . ')');
+        }
+
+        // Le retard se juge comme sur un badge ou une correction. Sans cela, une
+        // arrivée reconstituée à 09:10 pour 08:30 ne serait jamais « Retard », et
+        // l'ajout deviendrait une façon d'effacer un retard.
+        if ($type === 'IN') {
+            $old_id   = $this->id;
+            $this->id = $new_id;
+            $this->checkRetard($fk_user, $section, $ts);
+            $this->id = $old_id;
         }
 
         return $new_id;
@@ -3005,15 +3125,19 @@ class DolipointageEvent
      * @param  int    $fk_user ID utilisateur
      * @param  string $section Section concernée
      * @param  string $jour    Date 'Y-m-d'
+     * @param  string|null $note Texte inscrit sur l'anomalie levée. NULL =
+     *                           « Sortie finalement badgée », le cas du badge.
+     *                           Un ajout ou une correction n'est pas un badge,
+     *                           et ne doit pas se présenter comme tel (B-17).
      * @return int             Nombre d'anomalies levées
      */
-    public function leverSortieManquante($fk_user, $section, $jour)
+    public function leverSortieManquante($fk_user, $section, $jour, $note = null)
     {
         global $conf;
 
         $sql = "UPDATE " . MAIN_DB_PREFIX . "dolipointage_events"
             . " SET corrected = 1,"
-            . " correction_note = 'Sortie finalement badgée le " . $this->db->escape($jour) . "',"
+            . " correction_note = '" . $this->db->escape($note !== null ? $note : ('Sortie finalement badgée le ' . $jour)) . "',"
             . " correction_dt = '" . $this->db->idate(dol_now()) . "'"
             . " WHERE fk_user = " . (int) $fk_user
             . " AND entity = " . (int) $conf->entity
