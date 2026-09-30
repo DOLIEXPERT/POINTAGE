@@ -339,10 +339,17 @@ class DolipointageEvent
         // séquence, mais ne valent pas une vraie sortie : si l'employé se
         // présente encore, c'est qu'il n'était pas parti.
         $fantomes = [];
+        // Les sections dont une ENTRÉE a été badgée, dans l'ordre où elles
+        // l'ont été. C'est ce qui permet de savoir laquelle est encore
+        // ouverte, et donc de refermer avant de proposer autre chose.
+        $entrees = [];
         if ($res) {
             while ($obj = $this->db->fetch_object($res)) {
                 $cle    = $obj->type_pointage . '_' . $obj->section;
                 $done[] = $cle;
+                if ($obj->type_pointage === 'IN') {
+                    $entrees[] = $obj->section;
+                }
                 if ($obj->anomaly_type === 'SORTIE_MANQUANTE') {
                     $fantomes[] = $cle;
                 }
@@ -385,8 +392,49 @@ class DolipointageEvent
                 }
             }
 
+            // ── ON REFERME CE QUI EST OUVERT AVANT DE PROPOSER UNE ENTRÉE ──
+            //
+            // Défaut relevé le 28/09/2026 par Christophe DUCROS, en testant la
+            // pointeuse à 22:28 sur un salarié SANS PLANNING. La séquence
+            // ci-dessous est POSITIONNELLE : elle demande « quelle case n'est
+            // pas cochée ? » et non « quelle session est ouverte ? ». Après une
+            // entrée d'après-midi posée sans entrée du matin — ce que produit
+            // la règle d'arrivée tardive juste au-dessus —, la case du matin
+            // restait vide, et le module proposait une SECONDE ENTRÉE :
+            //     22:28 Entrée — Après-midi
+            //     22:31 Entrée — Matin        ← deux entrées de suite
+            //     22:55 Sortie — Matin
+            // L'entrée de 22:28 ne pouvait plus être refermée par la pointeuse,
+            // et le contrôle du soir, passé à 20:00, ne la voyait pas non plus.
+            //
+            // DEUX ENTRÉES DE SUITE NE SONT JAMAIS LÉGITIMES. La règle ne coûte
+            // rien au cas normal — matin ouvert, on propose la sortie du matin,
+            // ce que la séquence faisait déjà — et rend la journée refermable
+            // quel que soit l'ordre dans lequel elle a commencé.
+            //
+            // Une sortie manquante compte comme une sortie : la section n'est
+            // plus ouverte. Le cas « la seule sortie est une anomalie, et
+            // l'employé est là » reste traité plus bas, inchangé.
+            $ouvertes = [];
+            foreach ($entrees as $sec_in) {
+                if (!in_array('OUT_' . $sec_in, $done, true)) {
+                    $ouvertes[] = $sec_in;
+                }
+            }
+            if (!empty($ouvertes)) {
+                // La dernière entrée badgée : c'est celle-là que l'employé
+                // vient refermer, pas une session plus ancienne.
+                $sec_ouverte = end($ouvertes);
+                $lib_out     = ['MATIN' => 'Sortie — Matin', 'APREM' => 'Sortie — Après-midi'];
+
+                return [
+                    'type'    => 'OUT',
+                    'section' => $sec_ouverte,
+                    'label'   => $lib_out[$sec_ouverte] ?? 'Sortie',
+                ];
+            }
+
             // Séquence normale : IN_MATIN → OUT_MATIN → IN_APREM → OUT_APREM
-// Séquence normale : IN_MATIN → OUT_MATIN → IN_APREM → OUT_APREM
             if (!in_array('IN_MATIN', $done)) {
                 return ['type' => 'IN',  'section' => 'MATIN', 'label' => 'Entrée — Matin'];
             }
@@ -2881,10 +2929,24 @@ class DolipointageEvent
         // l'ancien, recopié.
         $refus_jusqua = !empty($refus_jour) ? (string) $refus_jour[0]['dt'] : $refus_deja;
 
-        if (empty($manquants) && empty($hors_planning) && empty($cheval) && empty($refus_jour)) {
+        // LOT B — LES JOURNÉES DU MOIS ENCORE À RÉGULARISER (décision du
+        // 21/09/2026). Répétées chaque soir tant qu'elles ne sont pas corrigées :
+        // c'est ce qui manquait pour que rien ne parte en paie sans avoir été vu.
+        //
+        // Du 1er du mois précédent tant qu'il est encore ouvert (jusqu'au 5),
+        // sinon du 1er du mois en cours, et JUSQU'À HIER : le jour même relève
+        // déjà de la rubrique « Sorties manquantes » ci-dessus.
+        $ar_prec  = date('Y-m-01', strtotime('first day of last month', dol_now()));
+        $ar_debut = dolipointage_mois_ouvert($ar_prec) ? $ar_prec : date('Y-m-01', dol_now());
+        $ar_fin   = date('Y-m-d', strtotime($jour . ' -1 day'));
+        $a_regul  = $this->journeesARegulariser($ar_debut, $ar_fin);
+
+        if (empty($manquants) && empty($hors_planning) && empty($cheval) && empty($refus_jour)
+            && empty($a_regul['journees'])) {
             $this->output = 'Rien à signaler le ' . dol_print_date(dol_now(), 'day')
                 . ' — ni sortie manquante, ni pointage hors planning, ni session'
-                . ' à cheval sur la pause. Aucune alerte envoyée.' . $trou;
+                . ' à cheval sur la pause, ni journée du mois à régulariser.'
+                . ' Aucune alerte envoyée.' . $trou;
             // ON ENREGISTRE MÊME QUAND IL N'Y A RIEN À DIRE. C'est le passage
             // qui compte, pas l'envoi : sans cette ligne, six soirs calmes
             // laisseraient croire que le contrôle est arrêté depuis six jours.
@@ -2897,6 +2959,7 @@ class DolipointageEvent
                 'cheval'    => 0,
                 'refus'     => 0,
                 'refus_jusqua' => $refus_jusqua,
+                'a_regulariser' => 0,
             ]);
             return 0;
         }
@@ -2956,6 +3019,119 @@ class DolipointageEvent
                     : '');
         }
 
+        // LOT B — la rubrique des journées à régulariser, RÉÉCRITE le
+        // 24/09/2026 après le test de volume.
+        //
+        // CE QUI NE MARCHAIT PAS. Une ligne par journée plafonnée à 40, plus un
+        // bloc collectif SANS PLAFOND : sur une instance où personne ne badge,
+        // le message a fait 63 lignes, dont 17 collectives. Il n'était pas
+        // tronqué par Telegram — il était simplement illisible, et un message
+        // qu'on ne lit pas ne vaut pas mieux qu'une absence de message.
+        //
+        // LA RÈGLE. Le message tient en au plus ~17 lignes, quel que soit le
+        // nombre d'anomalies :
+        //   - jusqu'à 12 journées, le détail, une ligne chacune ;
+        //   - au-delà, un RÉSUMÉ PAR SALARIÉ : son compte, sa journée la PLUS
+        //     ANCIENNE — c'est l'urgence avant la clôture du mois, pas l'ordre
+        //     du tri — et ses comptes PAR NATURE, parce que saisir une heure et
+        //     supprimer une ligne ne sont pas le même geste ;
+        //   - le collectif : au plus 3 jours nommés, sinon une seule phrase.
+        //
+        // POURQUOI 12. Ce n'est pas qu'une affaire de lisibilité : en
+        // production, 12 journées à régulariser, c'est DÉJÀ anormal — septembre
+        // entier en comptait 4 ou 5. La bascule en résumé est donc elle-même un
+        // signal, et le lecteur qui la voit sait qu'il se passe autre chose.
+        $lignes_ar = [];
+        if (!empty($a_regul['journees'])) {
+            $ar_nb    = count($a_regul['journees']);
+            $ar_seuil = 12;
+
+            // Le collectif d'abord : même rendu dans les deux modes, borné.
+            $ar_jours_col = [];
+            foreach ($a_regul['collectif'] as $ar_jour => $ar_c) {
+                if (($ar_c['sans'] ?? 0) >= 2) {
+                    $ar_jours_col[$ar_jour] = ['sans' => (int) $ar_c['sans'], 'pl' => (int) ($ar_c['planifies'] ?? 0)];
+                }
+            }
+            $collectif = [];
+            if (count($ar_jours_col) > 0 && count($ar_jours_col) <= 3) {
+                foreach ($ar_jours_col as $ar_jour => $ar_c) {   // déjà triés par date
+                    $collectif[] = 'Le ' . dolipointage_jour_court($ar_jour)
+                        . ' ' . dol_print_date(strtotime($ar_jour), 'day') . ' : '
+                        . $ar_c['sans'] . ' salariés planifiés sur ' . $ar_c['pl'] . ' sans aucun badge.';
+                }
+            } elseif (count($ar_jours_col) > 3) {
+                // Au-delà de trois jours, ce n'est plus un incident, c'est un
+                // état : une phrase le dit mieux qu'une liste. Les trois plus
+                // touchés suffisent à savoir où regarder.
+                $ar_tri = $ar_jours_col;
+                uasort($ar_tri, function ($a, $b) { return $b['sans'] - $a['sans']; });
+                $ar_top = [];
+                foreach (array_slice($ar_tri, 0, 3, true) as $ar_jour => $ar_c) {
+                    $ar_top[] = dol_print_date(strtotime($ar_jour), '%d/%m') . ' (' . $ar_c['sans'] . ' sur ' . $ar_c['pl'] . ')';
+                }
+                $collectif[] = 'Plusieurs salariés sans aucun badge le même jour : '
+                    . count($ar_jours_col) . ' jours, les plus touchés étant les ' . implode(', ', $ar_top) . '.';
+            }
+
+            if ($ar_nb <= $ar_seuil) {
+                foreach ($a_regul['journees'] as $ar) {
+                    $lignes_ar[] = '• ' . $ar['nom'] . ' — ' . dolipointage_jour_court($ar['date'])
+                        . ' ' . dol_print_date(strtotime($ar['date']), 'day')
+                        . ' — ' . implode(', ', $ar['natures']);
+                }
+                $ar_entete = 'Anomalies du mois encore à régulariser :';
+            } else {
+                // Regroupement par salarié : compte, date la plus ancienne (les
+                // journées sont déjà triées par date), comptes par nature.
+                $ar_par_sal = [];
+                foreach ($a_regul['journees'] as $ar) {
+                    $k = (int) $ar['fk_user'];
+                    if (!isset($ar_par_sal[$k])) {
+                        $ar_par_sal[$k] = ['nom' => $ar['nom'], 'nb' => 0, 'plus_ancienne' => $ar['date'], 'types' => []];
+                    }
+                    $ar_par_sal[$k]['nb']++;
+                    foreach ($ar['types'] as $t) {
+                        $ar_par_sal[$k]['types'][$t] = ($ar_par_sal[$k]['types'][$t] ?? 0) + 1;
+                    }
+                }
+                $ar_lib = [
+                    'sortie_manquante' => ['sortie manquante', 'sorties manquantes'],
+                    'session_ouverte'  => ['session sans sortie', 'sessions sans sortie'],
+                    'sortie_orpheline' => ['sortie sans entrée', 'sorties sans entrée'],
+                    'sans_badge'       => ['sans badge', 'sans badge'],
+                ];
+                foreach ($ar_par_sal as $ar_s) {
+                    $det = [];
+                    foreach ($ar_lib as $t => $mots) {
+                        if (!empty($ar_s['types'][$t])) {
+                            $n = (int) $ar_s['types'][$t];
+                            $det[] = $n . ' ' . ($n > 1 ? $mots[1] : $mots[0]);
+                        }
+                    }
+                    $lignes_ar[] = '• ' . $ar_s['nom'] . ' — ' . $ar_s['nb'] . ' journée' . ($ar_s['nb'] > 1 ? 's' : '')
+                        . ', la plus ancienne le ' . dol_print_date(strtotime($ar_s['plus_ancienne']), '%d/%m')
+                        . (!empty($det) ? ' : ' . implode(', ', $det) . '.' : '.');
+                }
+                $ar_entete = 'Anomalies du mois encore à régulariser — ' . $ar_nb . ' journées, '
+                    . count($ar_par_sal) . ' salarié' . (count($ar_par_sal) > 1 ? 's' : '') . ', du '
+                    . dol_print_date(strtotime($ar_debut), '%d/%m') . ' au '
+                    . dol_print_date(strtotime($ar_fin), '%d/%m') . '.';
+            }
+
+            // LE RENVOI EST VÉRIFIÉ, et c'est la condition pour l'écrire : le
+            // récapitulatif mensuel affiche un statut PAR JOUR — « Absent »,
+            // « Congé », « Repos » — et non un simple total. Il est par
+            // salarié, ce que la phrase dit, sinon on enverrait chercher une
+            // vue d'ensemble qui n'existe pas.
+            $blocs[] = $ar_entete . "\n" . implode("\n", $lignes_ar)
+                . (!empty($collectif) ? "\n" . implode("\n", $collectif) : '') . "\n"
+                . $ar_nb . ' journée' . ($ar_nb > 1 ? 's' : '')
+                . ' à régulariser : « Corriger » dans la liste des pointages, ou « + Ajouter un'
+                . ' pointage » pour une journée sans badge.'
+                . ($ar_nb > $ar_seuil ? ' Détail jour par jour : Dolipointage → Récapitulatif mensuel, salarié par salarié.' : '');
+        }
+
         // LE SUJET NOMME LE CONTENU QUAND IL N'Y EN A QU'UN, et reste
         // « Contrôle du soir » dès qu'il y en a plusieurs. Un soir de sorties
         // manquantes seules garde son libellé au caractère près — le client a
@@ -2965,6 +3141,7 @@ class DolipointageEvent
         if (!empty($lignes_hp)) { $sortes++; }
         if (!empty($lignes_ch)) { $sortes++; }
         if (!empty($refus_jour)) { $sortes++; }
+        if (!empty($lignes_ar)) { $sortes++; }
 
         if ($sortes === 1 && !empty($lignes)) {
             $titre = 'Sorties manquantes du ' . $jour_txt;
@@ -2972,8 +3149,10 @@ class DolipointageEvent
             $titre = 'Pointages hors planning du ' . $jour_txt;
         } elseif ($sortes === 1 && !empty($lignes_ch)) {
             $titre = 'Sessions à cheval sur la pause du ' . $jour_txt;
-        } elseif ($sortes === 1) {
+        } elseif ($sortes === 1 && !empty($refus_jour)) {
             $titre = 'Badges refusés du ' . $jour_txt;
+        } elseif ($sortes === 1) {
+            $titre = 'Anomalies à régulariser au ' . $jour_txt;
         } else {
             $titre = 'Contrôle du soir du ' . $jour_txt;
         }
@@ -3006,6 +3185,9 @@ class DolipointageEvent
         if (!empty($refus_jour)) {
             $resume .= $refus_nb_txt . ' badge(s) refusé(s) pour délai. ';
         }
+        if (!empty($a_regul['journees'])) {
+            $resume .= count($a_regul['journees']) . ' journée(s) du mois à régulariser. ';
+        }
         $canaux  = [];
         $canaux[] = ($mail === true)
             ? 'e-mail envoyé à ' . ($this->adresseAlerte() ?: '?')
@@ -3029,6 +3211,7 @@ class DolipointageEvent
             'cheval'    => count($lignes_ch),
             'refus'     => count($refus_jour),
             'refus_sature' => $refus_sature,
+            'a_regulariser' => count($a_regul['journees']),
             'refus_jusqua' => $refus_jusqua,
             'mail'      => ($mail === true) ? true : (string) $mail,
             'tg'        => ($tg   === true) ? true : (string) $tg,
@@ -3040,7 +3223,8 @@ class DolipointageEvent
         // porte aucun nom de salarié — voir avertirSupervision().
         if ($mail !== true || $tg !== true) {
             $this->avertirSupervision($mail, $tg,
-                count($lignes) + count($lignes_hp) + count($lignes_ch) + count($refus_jour));
+                count($lignes) + count($lignes_hp) + count($lignes_ch) + count($refus_jour)
+                + count($a_regul['journees']));
         }
 
         // Tant qu'un canal a fonctionné, la mission est remplie : inutile
@@ -3053,6 +3237,328 @@ class DolipointageEvent
         $this->error = $this->output;
 
         return 1;
+    }
+
+    /**
+     * Salariés actifs du périmètre du pointage — lot B.
+     *
+     * Même définition que la pointeuse NFC et que l'ajout manuel : NULL ou 1 le
+     * laisse dedans, seul un 0 explicite l'en sort.
+     *
+     * @return array [rowid => 'Prénom Nom']
+     */
+    private function salariesPerimetre()
+    {
+        global $conf;
+
+        $out = [];
+        $res = $this->db->query("SELECT u.rowid, u.firstname, u.lastname FROM " . MAIN_DB_PREFIX . "user u"
+            . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
+            . "   ON c.fk_user = u.rowid AND c.entity = " . (int) $conf->entity
+            . " WHERE u.statut = 1 AND u.employee = 1"
+            . " AND u.entity IN (0, " . (int) $conf->entity . ")"
+            . " AND (c.concerne_pointage IS NULL OR c.concerne_pointage <> 0)"
+            . " ORDER BY u.lastname ASC, u.firstname ASC");
+        if ($res) {
+            while ($o = $this->db->fetch_object($res)) {
+                $nom = trim($o->firstname . ' ' . $o->lastname);
+                $out[(int) $o->rowid] = ($nom !== '') ? $nom : ('Employé #' . (int) $o->rowid);
+            }
+            $this->db->free($res);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Les journées encore à régulariser sur une période — lot B, décidé le
+     * 21/09/2026.
+     *
+     * POURQUOI. Le message du soir ne parlait que du soir. Une sortie oubliée
+     * restait dans le mois sans que personne ne la rappelle, et un jour SANS
+     * AUCUN BADGE — la pointeuse muette du 14/09 — n'était signalé nulle part :
+     * aucune ligne, donc aucune anomalie. Le récapitulatif signé le compte comme
+     * une absence, sans rien dire.
+     *
+     * CE QUI EN FAIT UNE JOURNÉE À RÉGULARISER, et rien d'autre :
+     *   - une sortie manquante encore active ;
+     *   - une session sans sortie ;
+     *   - une sortie sans entrée ;
+     *   - aucun badge un jour planifié : seulement pour un salarié qui a un VRAI
+     *     planning (sinon les comptes au planning de repli sortiraient absents
+     *     tous les jours ouvrés), hors congé enregistré, hors jour férié.
+     *
+     * Chaque salarié à partir de son premier pointage, comme le moteur ; un
+     * salarié qui n'a jamais badgé part du premier pointage de l'entreprise
+     * (premierEvenement() fait ce repli) : avant, le module ne mesurait rien.
+     *
+     * S'appuie sur les SESSIONS (getJourneeCalcul), pas seulement sur les
+     * sorties manquantes : une journée corrigée à moitié peut garder une
+     * session ouverte sans anomalie, ou l'inverse.
+     *
+     * @param  string $debut 'Y-m-d'
+     * @param  string $fin   'Y-m-d', inclus
+     * @return array         ['journees' => [['fk_user','nom','date','natures'[]]],
+     *                        'collectif' => ['Y-m-d' => ['planifies' => n, 'sans' => n]]]
+     */
+    public function journeesARegulariser($debut, $fin)
+    {
+        global $conf;
+
+        dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+
+        $out = ['journees' => [], 'collectif' => []];
+        if ($debut === '' || $fin === '' || $fin < $debut) {
+            return $out;
+        }
+
+        $lib_sec = ['UNIQUE' => 'journée', 'MATIN' => 'matin', 'APREM' => 'après-midi'];
+
+        // Les sorties manquantes actives de la période, en une requête. Elles
+        // n'ont pas d'horodatage : leur date de création les situe.
+        $fantomes = [];
+        $res = $this->db->query("SELECT fk_user, DATE(date_creation) AS jour, section"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_events"
+            . " WHERE entity = " . (int) $conf->entity
+            . " AND anomaly_type = 'SORTIE_MANQUANTE' AND corrected = 0 AND deleted = 0"
+            . " AND pointage_dt IS NULL"
+            . " AND DATE(date_creation) BETWEEN '" . $this->db->escape($debut) . "'"
+            . " AND '" . $this->db->escape($fin) . "'");
+        if ($res) {
+            while ($o = $this->db->fetch_object($res)) {
+                $fantomes[(int) $o->fk_user][$o->jour][] = $o->section;
+            }
+            $this->db->free($res);
+        }
+
+        foreach ($this->salariesPerimetre() as $uid => $nom) {
+            $premier = $this->premierEvenement($uid);
+            if ($premier === false) {
+                continue;   // aucun pointage dans la base : rien n'est mesuré
+            }
+
+            $jour = ($premier > $debut) ? $premier : $debut;
+            while ($jour <= $fin) {
+                $calc    = $this->getJourneeCalcul($uid, $jour);
+                $natures = [];
+                // Le libellé est pour l'œil, le type est pour le compte : le
+                // résumé par salarié doit dire « 2 sorties manquantes », ce que
+                // des phrases françaises ne permettent pas d'additionner.
+                $types   = [];
+
+                if (!empty($fantomes[$uid][$jour])) {
+                    foreach (array_unique($fantomes[$uid][$jour]) as $sec) {
+                        $natures[] = 'sortie manquante (' . ($lib_sec[$sec] ?? $sec) . ')';
+                        $types[]   = 'sortie_manquante';
+                    }
+                }
+                foreach ($calc['paires'] as $sec => $p) {
+                    // Une session ouverte qui porte déjà sa sortie manquante n'est
+                    // qu'une seule anomalie : ne pas la dire deux fois.
+                    if ($p['IN'] !== null && $p['OUT'] === null
+                        && !in_array($sec, $fantomes[$uid][$jour] ?? [], true)) {
+                        $natures[] = 'session sans sortie (' . ($lib_sec[$sec] ?? $sec) . ')';
+                        $types[]   = 'session_ouverte';
+                    } elseif ($p['IN'] === null) {
+                        $natures[] = 'sortie sans entrée (' . ($lib_sec[$sec] ?? $sec) . ')';
+                        $types[]   = 'sortie_orpheline';
+                    }
+                }
+
+                $ferie   = dolipointage_jour_ferie($jour);
+                $vrai_pl = ($calc['source'] === 'planning' && !empty($calc['planifie']));
+
+                if ($vrai_pl && $calc['conge'] === null && !$ferie) {
+                    $out['collectif'][$jour]['planifies'] = ($out['collectif'][$jour]['planifies'] ?? 0) + 1;
+                }
+                if (!empty($calc['absence']) && $vrai_pl && !$ferie) {
+                    $natures[] = 'aucun badge un jour planifié';
+                    $types[]   = 'sans_badge';
+                    $out['collectif'][$jour]['sans'] = ($out['collectif'][$jour]['sans'] ?? 0) + 1;
+                }
+
+                if (!empty($natures)) {
+                    $out['journees'][] = [
+                        'fk_user' => (int) $uid,
+                        'nom'     => $nom,
+                        'date'    => $jour,
+                        'natures' => array_values(array_unique($natures)),
+                        'types'   => $types,
+                    ];
+                }
+
+                $jour = date('Y-m-d', strtotime($jour . ' +1 day'));
+            }
+        }
+
+        usort($out['journees'], function ($a, $b) {
+            if ($a['date'] !== $b['date']) { return strcmp($a['date'], $b['date']); }
+            return strcmp($a['nom'], $b['nom']);
+        });
+
+        // LE TRI DU COLLECTIF EST UNE PROPRIÉTÉ DE CETTE MÉTHODE, pas une
+        // précaution de l'appelant. Les dates y sont insérées dans l'ordre où
+        // CHAQUE SALARIÉ rencontre ses journées : le deuxième salarié ajoute
+        // les siennes à la suite, pas à leur place. Le message du 24/09/2026
+        // annonçait ainsi « le 22/09 », puis « le 16/09 », puis « le 23/09 ».
+        ksort($out['collectif']);
+
+        return $out;
+    }
+
+    /**
+     * Alerte « pointeuse muette » — lot B, décidé le 21/09/2026.
+     *
+     * Le 14/09/2026, la pointeuse n'a appelé le serveur de la journée : aucun
+     * badge, et personne ne l'a su avant midi. Le serveur, lui, répondait.
+     *
+     * LA RÈGLE. Un jour où au moins un salarié du périmètre est attendu — un vrai
+     * planning, dans le SCÉNARIO APPLIQUÉ ce jour-là, un premier créneau qui
+     * commence avant l'heure de l'alerte, pas de congé, pas de jour férié — et
+     * qu'AUCUN badge n'est arrivé à cette heure-là (corrections et lignes
+     * automatiques exclues) : un e-mail et un Telegram.
+     *
+     * UNE DÉCISION PAR JOUR. La tâche cron passe toutes les 15 minutes ; avant
+     * l'heure réglée elle ne fait rien, après elle décide une fois — alerte ou
+     * non — et l'écrit. Les passages suivants sortent sans rien faire ni rien
+     * écrire : le journal reçoit au plus une ligne par jour.
+     *
+     * C'EST LE SCRIPT QUI RESPECTE L'HEURE, PAS LA LIGNE CRON. Changer l'heure
+     * dans la configuration suffit — la leçon de DOLIPOINTAGE_HEURE_CRON, un
+     * réglage qui ne changeait pas la tâche de l'hébergeur (constat 4.30).
+     *
+     * @return int 0 si rien à faire ou alerte partie par au moins un canal,
+     *             1 si l'alerte n'a pu partir par aucun canal
+     */
+    public function controlePointeuseMuette()
+    {
+        global $conf;
+
+        $this->output = '';
+        $this->error  = '';
+
+        dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+
+        // Inactive par défaut : elle ne sert que si la tâche cron existe, et
+        // l'interrupteur de l'écran de configuration affiche « éteint » pour
+        // une constante absente — les deux doivent dire la même chose.
+        if (!getDolGlobalInt('DOLIPOINTAGE_MUETTE_ACTIVE', 0)) {
+            return 0;
+        }
+
+        $jour  = dol_print_date(dol_now(), '%Y-%m-%d');
+        $etat  = dolipointage_etat_cle_lire($this->db, DOLIPOINTAGE_CLE_ETAT_MUETTE);
+        if (!empty($etat['jour']) && $etat['jour'] === $jour) {
+            return 0;   // la décision du jour est déjà prise
+        }
+
+        // L'HEURE DÉPEND DU JOUR (décision de Christophe DUCROS, 24/09/2026) :
+        // 10:00 en semaine, 09:00 le samedi, où l'atelier ouvre plus tôt et
+        // ferme à midi. Une heure unique aurait alerté trop tard le samedi —
+        // la moitié de la journée serait passée.
+        $samedi = ((int) dol_print_date(dol_now(), '%w') === 6);
+        $heure  = $samedi
+            ? substr(getDolGlobalString('DOLIPOINTAGE_MUETTE_HEURE_SAMEDI', '09:00'), 0, 5)
+            : substr(getDolGlobalString('DOLIPOINTAGE_MUETTE_HEURE', '10:00'), 0, 5);
+        if (!preg_match('/^\d{2}:\d{2}$/', $heure)) {
+            $heure = $samedi ? '09:00' : '10:00';
+        }
+        if (dol_print_date(dol_now(), '%H:%M') < $heure) {
+            return 0;   // trop tôt
+        }
+
+        $dt_txt = dol_print_date(dol_now(), '%Y-%m-%d %H:%M:%S');
+
+        if (dolipointage_jour_ferie($jour)) {
+            dolipointage_etat_cle_ecrire($this->db, DOLIPOINTAGE_CLE_ETAT_MUETTE,
+                ['jour' => $jour, 'dt' => $dt_txt, 'resultat' => 'ferie']);
+            $this->output = 'Jour férié : pas de contrôle de la pointeuse.';
+            return 0;
+        }
+
+        // Les salariés attendus avant l'heure de l'alerte, d'après le planning
+        // APPLIQUÉ ce jour-là : getPlanningJour() choisit le scénario (individuel
+        // avant global) et la version du planning en vigueur.
+        $attendus = [];
+        foreach ($this->salariesPerimetre() as $uid => $nom) {
+            $pj = $this->getPlanningJour($uid, $jour);
+            if ($pj['source'] !== 'planning' || empty($pj['creneaux'])) {
+                continue;
+            }
+            if ($this->getCongeJour($uid, $jour) !== null) {
+                continue;
+            }
+            if ((string) $pj['creneaux'][0]['debut'] >= $heure) {
+                continue;   // attendu seulement plus tard dans la journée
+            }
+            $attendus[] = $nom . ' (' . $pj['creneaux'][0]['debut'] . ')';
+        }
+
+        if (empty($attendus)) {
+            dolipointage_etat_cle_ecrire($this->db, DOLIPOINTAGE_CLE_ETAT_MUETTE,
+                ['jour' => $jour, 'dt' => $dt_txt, 'resultat' => 'personne_attendu']);
+            $this->output = 'Personne n\'est attendu avant ' . $heure . ' : pas de contrôle de la pointeuse.';
+            return 0;
+        }
+
+        // Les vrais badges du jour : ni les corrections, ni les ajouts à la main,
+        // ni les lignes posées par le contrôle du soir.
+        $nb  = 0;
+        $res = $this->db->query("SELECT COUNT(*) AS nb FROM " . MAIN_DB_PREFIX . "dolipointage_events"
+            . " WHERE entity = " . (int) $conf->entity
+            . " AND pointage_dt IS NOT NULL"
+            . " AND DATE(pointage_dt) = '" . $this->db->escape($jour) . "'"
+            . " AND deleted = 0"
+            . " AND COALESCE(ip_address, '') NOT IN ('correction_manuelle', 'system_auto')");
+        if ($res) {
+            $o  = $this->db->fetch_object($res);
+            $nb = (int) $o->nb;
+            $this->db->free($res);
+        }
+
+        if ($nb > 0) {
+            dolipointage_etat_cle_ecrire($this->db, DOLIPOINTAGE_CLE_ETAT_MUETTE,
+                ['jour' => $jour, 'dt' => $dt_txt, 'resultat' => 'ok', 'badges' => $nb]);
+            // « aujourd'hui », et non « avant telle heure » : la requête ne
+            // borne pas l'heure. Lancé à l'heure réglée cela revient au même,
+            // lancé plus tard la phrase mentait (relevé en recette le 24/09).
+            $this->output = $nb . ' badge(s) reçu(s) aujourd\'hui : la pointeuse répond.';
+            return 0;
+        }
+
+        $societe  = getDolGlobalString('MAIN_INFO_SOCIETE_NOM', 'Atelier');
+        $jour_txt = dol_print_date(dol_now(), 'day');
+        $sujet    = '[' . $societe . '] Pointeuse muette — aucun badge le ' . $jour_txt . ' à ' . $heure;
+        $message  = $sujet . "\n\n"
+            . 'Aucun badge n\'a été reçu aujourd\'hui à ' . $heure . ', alors que '
+            . count($attendus) . ' salarié' . (count($attendus) > 1 ? 's étaient attendus' : ' était attendu')
+            . ' :' . "\n• " . implode("\n• ", $attendus) . "\n\n"
+            . 'Vérifiez la pointeuse (alimentation, réseau). Les heures non badgées se'
+            . ' saisissent ensuite dans la liste des pointages, avec « + Ajouter un pointage ».';
+
+        $mail = $this->envoyerEmail($sujet, $message);
+        $tg   = $this->envoyerTelegram($message);
+
+        dolipointage_etat_cle_ecrire($this->db, DOLIPOINTAGE_CLE_ETAT_MUETTE, [
+            'jour'     => $jour,
+            'dt'       => $dt_txt,
+            'resultat' => ($mail === true || $tg === true) ? 'alerte' : 'alerte_non_envoyee',
+            'attendus' => count($attendus),
+            'mail'     => ($mail === true) ? true : (string) $mail,
+            'tg'       => ($tg   === true) ? true : (string) $tg,
+        ]);
+
+        $this->output = 'ALERTE pointeuse muette : aucun badge à ' . $heure . ', '
+            . count($attendus) . ' salarié(s) attendu(s) — '
+            . (($mail === true) ? 'e-mail envoyé' : ('e-mail NON envoyé (' . $mail . ')')) . ' — '
+            . (($tg === true) ? 'Telegram envoyé' : ('Telegram non envoyé (' . $tg . ')')) . '.';
+
+        if ($mail !== true && $tg !== true) {
+            $this->error = $this->output;
+            return 1;
+        }
+
+        return 0;
     }
 
     /**
@@ -3236,7 +3742,18 @@ class DolipointageEvent
     {
         global $conf;
 
-        $destinataire = $this->adresseAlerte();
+        // PLUSIEURS DESTINATAIRES, séparés par des virgules ou des
+        // points-virgules (décision de Christophe DUCROS, 24/09/2026 : Romain
+        // ET DOLIEXPERT). CMailFile attend des virgules ; on normalise ici
+        // plutôt que d'exiger du lecteur qu'il connaisse la syntaxe.
+        //
+        // Un seul réglage, et non un second champ : deux champs auraient deux
+        // états possibles pour la même question, et l'un des deux finirait par
+        // être oublié.
+        $destinataire = implode(', ', array_filter(array_map(
+            'trim',
+            preg_split('/[;,]/', $this->adresseAlerte())
+        ), function ($a) { return $a !== ''; }));
 
         if ($destinataire === '') {
             return 'aucune adresse : renseignez « E-mail des alertes » dans les paramètres, '

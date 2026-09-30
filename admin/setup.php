@@ -82,6 +82,22 @@ if ($action === 'update' && $user->hasRight('dolipointage', 'administrer')) {
         }
         dolibarr_set_const($db, 'DOLIPOINTAGE_TELEGRAM_CHAT_ID', $telegram_chat_id, 'chaine', 0, '', $conf->entity);
         dolibarr_set_const($db, 'DOLIPOINTAGE_HEURE_CRON',       $heure_cron,       'chaine', 0, '', $conf->entity);
+        // Lot B — l'heure de l'alerte « pointeuse muette » et le chemin du journal.
+        // L'interrupteur de l'alerte, lui, s'écrit seul (ajax_constantonoff) :
+        // comme la pause, il n'est pas relu ici, pour ne pas être remis à zéro
+        // par un enregistrement du formulaire (4.17).
+        $muette_heure = trim((string) GETPOST('DOLIPOINTAGE_MUETTE_HEURE', 'alphanohtml'));
+        if (preg_match('/^\d{2}:\d{2}$/', $muette_heure)) {
+            dolibarr_set_const($db, 'DOLIPOINTAGE_MUETTE_HEURE', $muette_heure, 'chaine', 0, '', $conf->entity);
+        }
+        // Le samedi a sa propre heure : l'atelier ouvre plus tôt et ferme à
+        // midi (décision du 24/09/2026).
+        $muette_samedi = trim((string) GETPOST('DOLIPOINTAGE_MUETTE_HEURE_SAMEDI', 'alphanohtml'));
+        if (preg_match('/^\d{2}:\d{2}$/', $muette_samedi)) {
+            dolibarr_set_const($db, 'DOLIPOINTAGE_MUETTE_HEURE_SAMEDI', $muette_samedi, 'chaine', 0, '', $conf->entity);
+        }
+        dolibarr_set_const($db, 'DOLIPOINTAGE_JOURNAL_CONTROLE',
+            trim((string) GETPOST('DOLIPOINTAGE_JOURNAL_CONTROLE', 'alphanohtml')), 'chaine', 0, '', $conf->entity);
         dolibarr_set_const($db, 'DOLIPOINTAGE_ALERTE_EMAIL',     GETPOST('DOLIPOINTAGE_ALERTE_EMAIL', 'alphanohtml'), 'chaine', 0, '', $conf->entity);
         dolibarr_set_const($db, 'DOLIPOINTAGE_SUPERVISION_EMAIL', GETPOST('DOLIPOINTAGE_SUPERVISION_EMAIL', 'alphanohtml'), 'chaine', 0, '', $conf->entity);
 
@@ -345,6 +361,131 @@ print '</table>';
 
 print '<br>';
 
+// ── Lot B — alerte « pointeuse muette » et journal des envois ───────────
+$muette_heure   = getDolGlobalString('DOLIPOINTAGE_MUETTE_HEURE', '10:00');
+$muette_samedi  = getDolGlobalString('DOLIPOINTAGE_MUETTE_HEURE_SAMEDI', '09:00');
+$journal_chemin = getDolGlobalString('DOLIPOINTAGE_JOURNAL_CONTROLE', dolipointage_journal_chemin_defaut());
+
+print '<table class="noborder centpercent">';
+print '<tr class="liste_titre"><td colspan="3"><b>Alerte « pointeuse muette » et journal des envois</b></td></tr>';
+
+print '<tr class="oddeven">';
+print '<td class="titlefield">Alerte « pointeuse muette »</td>';
+print '<td>';
+print ajax_constantonoff('DOLIPOINTAGE_MUETTE_ACTIVE', [], $conf->entity, 0, 0, 1, '', 0, 1);
+print '</td>';
+print '<td class="opacitymedium">Si aucun badge n\'est reçu à l\'heure ci-dessous, un jour où au moins'
+    . ' un salarié est attendu, un e-mail et un Telegram partent. Une fois par jour au plus.'
+    . '<br><b>Demande une seconde tâche cron</b> chez l\'hébergeur, toutes les 15 minutes de 06:00'
+    . ' à 13:59, qui appelle <span style="font-family:monospace">custom/dolipointage/scripts/run_cron_matin.php</span>.'
+    . ' Sans elle, activer ici ne déclenche rien.</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>Heure du contrôle de la pointeuse</td>';
+print '<td><input type="time" name="DOLIPOINTAGE_MUETTE_HEURE" class="flat" value="'
+    . dol_escape_htmltag($muette_heure) . '" style="width:120px"></td>';
+print '<td class="opacitymedium">Heure à laquelle au moins un badge doit être arrivé (défaut : 10:00).'
+    . ' <b>C\'est cette heure qui compte</b>, pas celle de la tâche cron : le script la respecte lui-même.'
+    . ' Seuls sont attendus les salariés dont le premier créneau du jour commence avant elle.</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>Heure du contrôle, le samedi</td>';
+print '<td><input type="time" name="DOLIPOINTAGE_MUETTE_HEURE_SAMEDI" class="flat" value="'
+    . dol_escape_htmltag($muette_samedi) . '" style="width:120px"></td>';
+print '<td class="opacitymedium">Le samedi, l\'atelier ouvre plus tôt et ferme à midi : l\'heure de la'
+    . ' semaine alerterait trop tard (défaut : 09:00). Un samedi où personne n\'est planifié ne déclenche'
+    . ' rien, quelle que soit cette heure.</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>Fichier journal du contrôle du soir</td>';
+print '<td><input type="text" name="DOLIPOINTAGE_JOURNAL_CONTROLE" class="flat" value="'
+    . dol_escape_htmltag($journal_chemin) . '" style="width:320px"></td>';
+print '<td class="opacitymedium">Le fichier où la tâche cron de 20:00 écrit son compte rendu. Un fichier'
+    . ' <span style="font-family:monospace">.log</span> du dossier personnel de l\'hébergement.'
+    . ' <b>Sur l\'instance de recette, indiquer son propre journal.</b>'
+    . ' — <a href="' . dol_buildpath('/dolipointage/admin/journal_controle.php', 1) . '">Voir le journal</a></td>';
+print '</tr>';
+print '</table>';
+
+print '<br>';
+
+// ── Jours fériés pris en compte — lecture seule ───────────────────────
+//
+// Le module n'a pas sa propre liste : il applique le dictionnaire « Jours
+// fériés » de Dolibarr (lignes communes + pays de la société). On affiche ici
+// ce qu'il en retient, avec les dates réelles, par la MÊME fonction que celle
+// qui décide : ce qu'on lit est donc ce qui s'applique. Pas d'édition ici.
+$fer_annee  = (int) dol_print_date(dol_now(), '%Y');
+$fer_pays   = dolipointage_pays_societe();
+$fer_lignes = dolipointage_feries_lignes($db);
+$fer_regles = dolipointage_feries_regles_connues();
+
+print '<table class="noborder centpercent">';
+print '<tr class="liste_titre"><td colspan="5"><b>Jours fériés pris en compte</b></td></tr>';
+print '<tr class="oddeven"><td colspan="5" class="opacitymedium">'
+    . 'Ces jours ne produisent ni « aucun badge un jour planifié » dans le message du soir, ni alerte'
+    . ' « pointeuse muette ». La liste vient du dictionnaire « Jours fériés » de Dolibarr : jours communs'
+    . ' et jours du pays de la société (' . dol_escape_htmltag($fer_pays['code'] !== '' ? $fer_pays['code'] : 'non renseigné') . ').'
+    . ' <b>Un jour désactivé dans le dictionnaire redevient un jour travaillé pour le pointage.</b>'
+    . '</td></tr>';
+
+if (empty($fer_lignes)) {
+    print '<tr class="oddeven"><td colspan="5">Aucun jour férié actif pour ce pays : le pointage n\'en applique aucun.</td></tr>';
+} else {
+    print '<tr class="liste_titre"><td>Code</td><td>Pays</td><td>Règle</td>'
+        . '<td>' . $fer_annee . '</td><td>' . ($fer_annee + 1) . '</td></tr>';
+    $fer_vus = [$fer_annee => [], $fer_annee + 1 => []];
+    foreach ($fer_lignes as $fl) {
+        if ($fl['dayrule'] === '' || $fl['dayrule'] === 'date') {
+            $fer_regle = 'date fixe' . ($fl['year'] ? ' (' . $fl['year'] . ' seulement)' : '');
+        } elseif (isset($fer_regles[$fl['dayrule']])) {
+            $fer_regle = $fer_regles[$fl['dayrule']]['libelle'];
+        } else {
+            $fer_regle = 'règle « ' . $fl['dayrule'] . ' » inconnue — ignorée, par Dolibarr aussi';
+        }
+        print '<tr class="oddeven">';
+        print '<td>' . dol_escape_htmltag($fl['code']) . '</td>';
+        print '<td>' . ($fl['pays'] !== '' ? dol_escape_htmltag($fl['pays']) : '<span class="opacitymedium">tous</span>') . '</td>';
+        print '<td>' . dol_escape_htmltag($fer_regle) . '</td>';
+        foreach ([$fer_annee, $fer_annee + 1] as $fa) {
+            $fd = dolipointage_ferie_date($fl, $fa);
+            if ($fd === null) {
+                print '<td class="opacitymedium">—</td>';
+                continue;
+            }
+            $fts   = dol_mktime(12, 0, 0, (int) substr($fd, 5, 2), (int) substr($fd, 8, 2), $fa);
+            $ftxt  = dol_print_date($fts, '%A %d/%m/%Y');
+            $fnote = '';
+            if (isset($fer_vus[$fa][$fd])) {
+                $fnote = ' <span class="opacitymedium">— même jour que ' . dol_escape_htmltag($fer_vus[$fa][$fd]) . ', compté une fois</span>';
+            } else {
+                $fer_vus[$fa][$fd] = $fl['code'];
+            }
+            print '<td>' . dol_escape_htmltag($ftxt) . $fnote . '</td>';
+        }
+        print '</tr>';
+    }
+}
+
+// Le dictionnaire n'est ouvert qu'aux administrateurs Dolibarr (admin/dict.php :
+// $allowed = $user->admin) : le bouton ne s'affiche qu'à eux. id=32 est
+// DICT_HRM_PUBLIC_HOLIDAY dans Dolibarr 22.
+print '<tr class="oddeven"><td colspan="5">';
+if (!empty($user->admin)) {
+    print '<a class="button smallpaddingimp" href="' . DOL_URL_ROOT . '/admin/dict.php?id=32">Modifier la liste</a>';
+    print ' <span class="opacitymedium">— ouvre le dictionnaire « Jours fériés » de Dolibarr.</span>';
+} else {
+    print '<span class="opacitymedium">La liste se modifie dans le dictionnaire « Jours fériés » de Dolibarr,'
+        . ' réservé aux administrateurs.</span>';
+}
+print '</td></tr>';
+print '</table>';
+
+print '<br>';
+
 // ── Justification des dépassements ────────────────────────────────────
 print '<table class="noborder centpercent">';
 print '<tr class="liste_titre"><td colspan="3"><b>Justification des dépassements</b></td></tr>';
@@ -401,11 +542,22 @@ print '</tr>';
 // viser une boîte partagée (rh@, atelier@) sans dépendre d'un compte
 // nominatif, et de continuer à recevoir les alertes quand le responsable
 // change.
+// TYPE « text » ET NON « email », depuis le 29/09/2026.
+//
+// Le code accepte plusieurs destinataires séparés par une virgule ou un
+// point-virgule — décision du client, Romain ET DOLIEXPERT. Le navigateur, lui,
+// refusait « a@x.fr,b@y.fr » sur un champ de type email : le formulaire ne
+// partait pas, et il a fallu écrire la seconde adresse directement en base.
+// Pire, tant que le champ refusait la liste, ENREGISTRER L'ÉCRAN ÉCRASAIT LA
+// SECONDE ADRESSE sans le dire — le canal se réduisait à un destinataire à la
+// première visite venue.
 print '<tr class="oddeven">';
 print '<td>E-mail des alertes</td>';
-print '<td><input type="email" name="DOLIPOINTAGE_ALERTE_EMAIL" class="flat minwidth200"'
-    . ' value="' . dol_escape_htmltag($alerte_email) . '" placeholder="atelier@exemple.fr" style="width:260px"></td>';
-print '<td class="opacitymedium">Destinataire du contrôle du soir. Laissez vide pour utiliser l\'adresse '
+print '<td><input type="text" name="DOLIPOINTAGE_ALERTE_EMAIL" class="flat minwidth200"'
+    . ' value="' . dol_escape_htmltag($alerte_email) . '" placeholder="atelier@exemple.fr, prestataire@exemple.fr" style="width:260px"></td>';
+print '<td class="opacitymedium">Destinataires du contrôle du soir et de l\'alerte « pointeuse muette ».'
+    . ' <b>Plusieurs adresses possibles</b>, séparées par des virgules ou des points-virgules —'
+    . ' le client en a demandé deux le 24/09/2026. Laissez vide pour utiliser l\'adresse '
     . 'du chef d\'atelier ci-dessus.</td>';
 print '</tr>';
 

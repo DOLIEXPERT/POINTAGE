@@ -9,6 +9,30 @@ if (!defined('SYSPATH') && !defined('DOL_DOCUMENT_ROOT')) {
     exit('No direct script access allowed');
 }
 
+/* ─────────────────────────────────────────────────────────────────────
+ * LE MODULE CHARGE LUI-MÊME CE DONT IL A BESOIN — 24/09/2026
+ *
+ * dolipointage_mois_ouvert() appelle dol_time_plus_duree(), qui vit dans
+ * core/lib/date.lib.php. Or :
+ *
+ *   - EN LIGNE DE COMMANDE, master.inc.php ne charge que functions.lib.php et
+ *     security.lib.php. date.lib.php n'est PAS chargé ;
+ *   - EN MODE WEB, main.inc.php ne le charge que dans un bloc conditionnel sur
+ *     le changement d'heure. Ailleurs, il arrive par html.form.class.php ou
+ *     commonobject.class.php, au hasard de ce que la page inclut.
+ *
+ * LES ÉCRANS MARCHAIENT DONC PAR EFFET DE BORD, pas par garantie. Le
+ * 23/09/2026 à 20:00, le contrôle du soir du backup a planté sur
+ * « Call to undefined function dol_time_plus_duree() » : le lot B est le
+ * premier à appeler cette règle depuis le cron, et la faille dormait depuis
+ * l'origine. Le vérificateur scratchpad/chk/verif_cli.py la trouve aussi dans
+ * la version de production, où elle n'était jamais atteinte.
+ *
+ * Le require_once est idempotent et le fichier est déjà là dans la plupart des
+ * pages web : le coût est nul, et le module ne dépend plus de son appelant.
+ * ───────────────────────────────────────────────────────────────────── */
+require_once DOL_DOCUMENT_ROOT . '/core/lib/date.lib.php';
+
 /**
  * Charge les fichiers JS/CSS spécifiques au module dans le header
  * Appelé depuis les pages du module : llxHeader() ou dol_get_fiche_head()
@@ -1242,4 +1266,338 @@ function dolipointage_controle_soir_alerte($db)
     }
 
     return null;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// LOT B — 22/09/2026
+// ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Clé de l'état de l'alerte « pointeuse muette » — une décision par jour.
+ */
+define('DOLIPOINTAGE_CLE_ETAT_MUETTE', 'POINTEUSE_MUETTE_ETAT');
+
+/**
+ * Lit un état JSON rangé dans la table de configuration du module.
+ *
+ * Même emplacement et même forme que l'état du contrôle du soir : un état de
+ * diagnostic, pas une donnée de paie.
+ *
+ * @param  DoliDB   $db
+ * @param  string   $cle
+ * @param  int|null $entity
+ * @return array|null       L'état, ou null s'il n'existe pas ou est illisible
+ */
+function dolipointage_etat_cle_lire($db, $cle, $entity = null)
+{
+    global $conf;
+    if ($entity === null) { $entity = $conf->entity; }
+
+    $res = $db->query("SELECT param_value FROM " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " WHERE param_key = '" . $db->escape($cle) . "'"
+        . " AND entity = " . (int) $entity . " LIMIT 1");
+    if (!$res || $db->num_rows($res) === 0) {
+        if ($res) { $db->free($res); }
+        return null;
+    }
+    $obj = $db->fetch_object($res);
+    $db->free($res);
+
+    $etat = json_decode((string) $obj->param_value, true);
+
+    return is_array($etat) ? $etat : null;
+}
+
+/**
+ * Écrit un état JSON dans la table de configuration du module. Écrase.
+ *
+ * @param  DoliDB   $db
+ * @param  string   $cle
+ * @param  array    $etat
+ * @param  int|null $entity
+ * @return bool
+ */
+function dolipointage_etat_cle_ecrire($db, $cle, array $etat, $entity = null)
+{
+    global $conf;
+    if ($entity === null) { $entity = $conf->entity; }
+
+    $valeur = json_encode($etat, JSON_UNESCAPED_UNICODE);
+    $c      = $db->escape($cle);
+
+    $res    = $db->query("SELECT rowid FROM " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " WHERE param_key = '" . $c . "' AND entity = " . (int) $entity . " LIMIT 1");
+    $existe = ($res && $db->num_rows($res) > 0);
+    if ($res) { $db->free($res); }
+
+    if ($existe) {
+        return (bool) $db->query("UPDATE " . MAIN_DB_PREFIX . "dolipointage_config"
+            . " SET param_value = '" . $db->escape($valeur) . "'"
+            . " WHERE param_key = '" . $c . "' AND entity = " . (int) $entity);
+    }
+
+    return (bool) $db->query("INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " (entity, param_key, param_value, date_creation) VALUES ("
+        . (int) $entity . ", '" . $c . "', '" . $db->escape($valeur) . "', '"
+        . $db->idate(dol_now()) . "')");
+}
+
+/**
+ * Le jour de la semaine, abrégé et en français : 'lun.', 'mar.', …
+ *
+ * PAS dol_print_date('%a'), ET C'EST LE POINT DE CETTE FONCTION. Le cœur y
+ * remplace %a par les trois premières lettres de $langs->trans('Day'.$w). En
+ * ligne de commande, master.inc.php crée $langs mais NE CHARGE AUCUN FICHIER DE
+ * LANGUE : trans() rend sa propre clé, et le message du soir du 29/09/2026
+ * annonçait « Karine VIAL — Day 01/09/2026 » sur ses huit lignes.
+ *
+ * Même famille que le require_once de date.lib.php : ce qui marche dans les
+ * écrans ne marche pas dans le cron. Le message étant écrit en français en dur,
+ * faire dépendre un seul mot d'une traduction n'avait rien à protéger.
+ *
+ * @param  string $date 'Y-m-d'
+ * @return string       'lun.' … 'dim.', ou '' si la date est illisible
+ */
+function dolipointage_jour_court($date)
+{
+    static $jours = ['lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.', 'dim.'];
+
+    $ts = strtotime(substr((string) $date, 0, 10));
+
+    return $ts ? $jours[(int) date('N', $ts) - 1] : '';
+}
+
+/**
+ * Le pays de la société, tel que Dolibarr le range : '1:FR:France'.
+ *
+ * Lu dans la constante et non dans $mysoc : le contrôle du soir tourne en ligne
+ * de commande, et la constante est la source des deux.
+ *
+ * @return array ['id' => int, 'code' => string] — id 0 si non renseigné
+ */
+function dolipointage_pays_societe()
+{
+    $v = explode(':', getDolGlobalString('MAIN_INFO_SOCIETE_COUNTRY', ''));
+
+    return ['id' => (int) ($v[0] ?? 0), 'code' => (string) ($v[1] ?? '')];
+}
+
+/**
+ * Le dimanche de Pâques, minuit GMT.
+ *
+ * Même valeur que getGMTEasterDatetime() de Dolibarr, qui appelle easter_days()
+ * de l'extension PHP « calendar ». Si l'extension manque, la fonction de
+ * Dolibarr s'arrête sur une erreur fatale ; ici on calcule sans elle
+ * (algorithme grégorien anonyme, dit de Meeus).
+ *
+ * @param  int $annee
+ * @return int
+ */
+function dolipointage_paques_gmt($annee)
+{
+    $annee = (int) $annee;
+    if (function_exists('easter_days')) {
+        return gmmktime(0, 0, 0, 3, 21, $annee) + easter_days($annee) * 86400;
+    }
+    $a = $annee % 19;
+    $b = intdiv($annee, 100);
+    $c = $annee % 100;
+    $d = intdiv($b, 4);
+    $e = $b % 4;
+    $f = intdiv($b + 8, 25);
+    $g = intdiv($b - $f + 1, 3);
+    $h = (19 * $a + $b - $d - $g + 15) % 30;
+    $i = intdiv($c, 4);
+    $k = $c % 4;
+    $l = (32 + 2 * $e + 2 * $i - $h - $k) % 7;
+    $m = intdiv($a + 11 * $h + 22 * $l, 451);
+    $mois = intdiv($h + $l - 7 * $m + 114, 31);
+    $jour = (($h + $l - 7 * $m + 114) % 31) + 1;
+
+    return gmmktime(0, 0, 0, $mois, $jour, $annee);
+}
+
+/**
+ * Les règles calculées que Dolibarr 22 reconnaît, et leur écart à Pâques en
+ * jours. 'genevafast' est à part : il ne dépend pas de Pâques.
+ *
+ * @return array
+ */
+function dolipointage_feries_regles_connues()
+{
+    return [
+        'easter'          => ['ecart' => 0,    'libelle' => 'dimanche de Pâques'],
+        'eastermonday'    => ['ecart' => 1,    'libelle' => 'lundi de Pâques'],
+        'goodfriday'      => ['ecart' => -2,   'libelle' => 'vendredi saint'],
+        'viernessanto'    => ['ecart' => -2,   'libelle' => 'vendredi saint'],
+        'ascension'       => ['ecart' => 39,   'libelle' => 'Ascension (Pâques + 39 j)'],
+        'pentecost'       => ['ecart' => 49,   'libelle' => 'DIMANCHE de Pentecôte (Pâques + 49 j)'],
+        'pentecotemonday' => ['ecart' => 50,   'libelle' => 'lundi de Pentecôte (Pâques + 50 j)'],
+        'fronleichnam'    => ['ecart' => 60,   'libelle' => 'Fête-Dieu (Pâques + 60 j)'],
+        'genevafast'      => ['ecart' => null, 'libelle' => 'Jeûne genevois'],
+    ];
+}
+
+/**
+ * Les lignes actives du dictionnaire « Jours fériés » que le pointage applique :
+ * communes (sans pays) et celles du pays de la société.
+ *
+ * MÊME FILTRE QUE num_public_holiday() de Dolibarr 22 (core/lib/date.lib.php) :
+ * active = 1, fk_country IN (0, pays), entity IN (0, entités 'holiday').
+ *
+ * @param  DoliDB $db
+ * @return array  [['id','code','pays','dayrule','year','month','day'], …]
+ */
+function dolipointage_feries_lignes($db)
+{
+    static $cache = null;
+    if ($cache !== null) {
+        return $cache;
+    }
+
+    $pays  = dolipointage_pays_societe();
+    $cache = [];
+    $res   = $db->query("SELECT h.id, h.code, h.fk_country, c.code AS pays, h.dayrule, h.year, h.month, h.day"
+        . " FROM " . MAIN_DB_PREFIX . "c_hrm_public_holiday h"
+        . " LEFT JOIN " . MAIN_DB_PREFIX . "c_country c ON c.rowid = h.fk_country"
+        . " WHERE h.active = 1"
+        . " AND h.fk_country IN (0" . ($pays['id'] > 0 ? ", " . (int) $pays['id'] : "") . ")"
+        . " AND h.entity IN (0, " . getEntity('holiday') . ")"
+        . " ORDER BY h.fk_country ASC, h.month ASC, h.day ASC, h.code ASC");
+    if ($res) {
+        while ($o = $db->fetch_object($res)) {
+            $cache[] = [
+                'id'      => (int) $o->id,
+                'code'    => (string) $o->code,
+                'pays'    => ((int) $o->fk_country > 0) ? (string) $o->pays : '',
+                'dayrule' => (string) $o->dayrule,
+                'year'    => (int) $o->year,
+                'month'   => (int) $o->month,
+                'day'     => (int) $o->day,
+            ];
+        }
+        $db->free($res);
+    }
+
+    return $cache;
+}
+
+/**
+ * La date qu'une ligne du dictionnaire donne pour une année.
+ *
+ * Mêmes règles que num_public_holiday() : une date fixe (dayrule vide ou
+ * 'date') vaut pour toutes les années si year = 0, sinon pour la sienne ; une
+ * règle calculée vaut chaque année, et Dolibarr ignore alors la colonne year.
+ *
+ * @param  array  $ligne Une ligne de dolipointage_feries_lignes()
+ * @param  int    $annee
+ * @return string|null   'Y-m-d', ou null si pas cette année-là ou règle inconnue
+ */
+function dolipointage_ferie_date(array $ligne, $annee)
+{
+    $annee = (int) $annee;
+    $regle = $ligne['dayrule'];
+
+    if ($regle === '' || $regle === 'date') {
+        if ($ligne['year'] !== 0 && $ligne['year'] !== $annee) {
+            return null;
+        }
+        return checkdate($ligne['month'], $ligne['day'], $annee)
+            ? sprintf('%04d-%02d-%02d', $annee, $ligne['month'], $ligne['day'])
+            : null;
+    }
+
+    $connues = dolipointage_feries_regles_connues();
+    if (!isset($connues[$regle])) {
+        return null;   // Dolibarr l'ignore aussi
+    }
+    if ($regle === 'genevafast') {
+        // Recopie de Dolibarr : le jeudi qui suit le premier dimanche de septembre.
+        return date('Y-m-d', strtotime('next thursday', strtotime('next sunday', mktime(0, 0, 0, 9, 1, $annee))));
+    }
+
+    return gmdate('Y-m-d', dolipointage_paques_gmt($annee) + $connues[$regle]['ecart'] * 86400);
+}
+
+/**
+ * Les jours fériés appliqués sur une année : ['Y-m-d' => [codes…]].
+ * Une date portée par deux lignes (15/08 commun et FR) reste UN jour.
+ *
+ * @param  DoliDB $db
+ * @param  int    $annee
+ * @return array
+ */
+function dolipointage_feries_annee($db, $annee)
+{
+    static $cache = [];
+    $annee = (int) $annee;
+    if (isset($cache[$annee])) {
+        return $cache[$annee];
+    }
+
+    $out = [];
+    foreach (dolipointage_feries_lignes($db) as $l) {
+        $d = dolipointage_ferie_date($l, $annee);
+        if ($d !== null) {
+            $out[$d][] = $l['code'];
+        }
+    }
+    ksort($out);
+
+    return $cache[$annee] = $out;
+}
+
+/**
+ * Cette date est-elle un jour férié pour le pointage ?
+ *
+ * LE MODULE NE CONNAISSAIT PAS LES JOURS FÉRIÉS (audit du 22/09/2026). Le rappel
+ * du soir aurait signalé « aucun badge » pour tout le monde le 11/11, et
+ * l'alerte « pointeuse muette » serait partie à 10:00.
+ *
+ * LA LISTE EST CELLE DU DICTIONNAIRE « Jours fériés » DE DOLIBARR, pas celle du
+ * module. On n'appelle pas num_public_holiday(), pour deux raisons :
+ *   - elle calcule Pâques par easter_days(), de l'extension PHP « calendar » :
+ *     sans elle, erreur fatale en plein contrôle du soir ;
+ *   - l'écran de configuration affiche la liste appliquée ; avec une seule
+ *     fonction pour les deux, ce qu'on y lit est exactement ce qui s'applique.
+ * Filtre et règles sont recopiés de Dolibarr 22 (core/lib/date.lib.php).
+ *
+ * Samedi et dimanche ne sont PAS comptés ici : c'est le planning qui dit ce
+ * qui est travaillé.
+ *
+ * @param  string $date 'Y-m-d'
+ * @return bool
+ */
+function dolipointage_jour_ferie($date)
+{
+    global $db;
+
+    $date = substr((string) $date, 0, 10);
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        return false;
+    }
+
+    return isset(dolipointage_feries_annee($db, (int) substr($date, 0, 4))[$date]);
+}
+
+/**
+ * Le dossier personnel du compte d'hébergement, déduit de la racine Dolibarr :
+ * …/public_html/gestion → /home/garagecmservices.
+ *
+ * @return string
+ */
+function dolipointage_dossier_personnel()
+{
+    return dirname(dirname(DOL_DOCUMENT_ROOT));
+}
+
+/**
+ * Le chemin par défaut du journal du contrôle du soir : celui de la tâche cron de
+ * PRODUCTION. Sur l'instance de recette, le régler sur son propre journal.
+ *
+ * @return string
+ */
+function dolipointage_journal_chemin_defaut()
+{
+    return dolipointage_dossier_personnel() . '/cron_dolipointage.log';
 }

@@ -58,6 +58,53 @@ if (substr(php_sapi_name(), 0, 3) !== 'cli') {
     die("Ce script s'exécute uniquement en ligne de commande.\n");
 }
 
+/* ─────────────────────────────────────────────────────────────────────
+ * UN PLANTAGE DOIT LAISSER UNE LIGNE — 24/09/2026
+ *
+ * Le 23/09 à 20:00, ce script est mort sur une erreur fatale. Le journal n'a
+ * rien reçu : pas de ligne d'échec, pas de ligne du tout. Seul un trou entre
+ * deux dates le disait, et il a fallu qu'un humain le remarque. En production,
+ * Romain aurait cessé de recevoir ses messages du soir sans que personne ne
+ * l'apprenne.
+ *
+ * ENREGISTRÉ AVANT MASTER.INC.PHP, ET SANS AUCUNE FONCTION DOLIBARR : une
+ * erreur fatale peut survenir dans le chargement du cœur lui-même, avant que
+ * dol_print_date() ou la base n'existent. La date est donc écrite par date()
+ * de PHP, au même format que les lignes normales.
+ *
+ * MÊME CANAL que le compte rendu — la sortie standard, que la redirection
+ * « >> » de la tâche cron conserve. Un trou dans le journal ne peut plus
+ * passer pour un silence normal.
+ *
+ * Le mot ÉCHEC est en clair pour qu'un « grep ÉCHEC » sur le journal suffise.
+ * ───────────────────────────────────────────────────────────────────── */
+register_shutdown_function(function () {
+    $e = error_get_last();
+    if ($e === null) {
+        return;
+    }
+    // Seulement ce qui ARRÊTE le script : un avertissement laisse le contrôle
+    // aller jusqu'au bout et écrire sa ligne normale.
+    $fatales = [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR];
+    if (!in_array($e['type'], $fatales, true)) {
+        return;   // un avertissement n'est pas un échec
+    }
+
+    // Le fuseau est affiché : avant master.inc.php, PHP applique celui de son
+    // php.ini, qui n'est pas forcément celui de Dolibarr. Mieux vaut un écart
+    // visible qu'une heure fausse et muette.
+    $ligne = date('d/m/Y H:i T') . ' — ÉCHEC du contrôle du soir : '
+        . str_replace(["\r", "\n"], ' ', (string) $e['message'])
+        . ' — ' . $e['file'] . ':' . $e['line'] . "\n";
+
+    // STDOUT n'est défini qu'en CLI ; php://output couvre le reste.
+    if (defined('STDOUT')) {
+        fwrite(STDOUT, $ligne);
+    } else {
+        file_put_contents('php://output', $ligne);
+    }
+});
+
 $path = __DIR__ . '/';
 $res  = 0;
 // custom/dolipointage/scripts/ → racine Dolibarr (trois niveaux au-dessus)
