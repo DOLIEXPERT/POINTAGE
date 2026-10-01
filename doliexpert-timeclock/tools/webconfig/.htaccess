@@ -1,0 +1,30 @@
+# Outil de configuration des pointeuses DoliPointage — DoliExpert
+# Page statique : aucun PHP, aucune base de donnees, aucune ecriture serveur.
+
+# --- HTTPS obligatoire ---------------------------------------------------
+# Web Serial n'est disponible que sur une origine sure. En HTTP simple, le
+# bouton "Connecter la pointeuse" resterait sans effet.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteCond %{HTTPS} !=on
+  RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+</IfModule>
+
+# --- Hors des moteurs de recherche --------------------------------------
+<IfModule mod_headers.c>
+  Header set X-Robots-Tag "noindex, nofollow"
+  Header set X-Content-Type-Options "nosniff"
+  Header set Referrer-Policy "same-origin"
+</IfModule>
+
+# --- Pas de cache sur la page -------------------------------------------
+# Sans cela, un technicien pourrait garder en cache une version obsolete
+# apres une mise a jour de l'outil.
+<IfModule mod_headers.c>
+  <FilesMatch "\.html$">
+    Header set Cache-Control "no-cache, must-revalidate"
+  </FilesMatch>
+</IfModule>
+
+# --- Pas de listage du dossier ------------------------------------------
+Options -Indexes

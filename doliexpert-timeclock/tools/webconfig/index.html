@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Configuration pointeuse — DoliExpert</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="description" content="Outil de configuration des pointeuses NFC DoliPointage par cable USB.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231f6feb'/%3E%3Cpath d='M16 7v9l6 3.5' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg:#f4f6f8; --card:#fff; --ink:#1a2230; --muted:#5d6b7f; --line:#dde3ea;
+    --accent:#1f6feb; --accent-ink:#fff; --ok:#1a7f45; --ok-bg:#e8f6ee;
+    --warn:#8a5a00; --warn-bg:#fdf3e0; --err:#b3261e; --err-bg:#fdecea;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; background:var(--bg); color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  header {
+    background:var(--card); border-bottom:1px solid var(--line);
+    padding:14px 22px; display:flex; align-items:center; gap:16px;
+    position:sticky; top:0; z-index:10; flex-wrap:wrap;
+  }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  header .sub { color:var(--muted); font-size:13px; }
+  .spacer { flex:1; }
+  .dot { width:9px; height:9px; border-radius:50%; background:#c3ccd8; display:inline-block; margin-right:7px; }
+  .dot.on { background:var(--ok); }
+  #linkState { font-size:13px; color:var(--muted); display:flex; align-items:center; }
+  main { max-width:1120px; margin:0 auto; padding:22px; display:grid; gap:18px; grid-template-columns:1fr 380px; align-items:start; }
+  @media (max-width:1000px) { main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .card > h2 {
+    margin:0; padding:12px 16px; font-size:14px; font-weight:600;
+    border-bottom:1px solid var(--line); background:#fafbfc;
+  }
+  .card > h2 small { font-weight:400; color:var(--muted); display:block; margin-top:2px; font-size:12px; }
+  .card .body { padding:16px; }
+  button {
+    font:inherit; font-size:14px; padding:8px 15px; border-radius:7px;
+    border:1px solid var(--line); background:var(--card); color:var(--ink);
+    cursor:pointer;
+  }
+  button:hover:not(:disabled) { border-color:#b9c3d0; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); font-weight:500; }
+  button.primary:hover:not(:disabled) { background:#1a5fd0; }
+  .row { display:flex; gap:9px; flex-wrap:wrap; }
+  label.field { display:block; margin-bottom:14px; }
+  label.field .lbl { display:block; font-size:13px; color:var(--muted); margin-bottom:4px; }
+  label.field .lbl b { color:var(--ink); font-weight:500; }
+  input[type=text], input[type=password], input[type=number], select {
+    width:100%; font:inherit; padding:7px 10px; border:1px solid var(--line);
+    border-radius:7px; background:var(--card); color:var(--ink);
+  }
+  input:focus, select:focus { outline:2px solid var(--accent); outline-offset:-1px; border-color:var(--accent); }
+  .hint { font-size:12px; color:var(--muted); margin-top:3px; }
+  .key { font-family:var(--mono); font-size:11px; color:#8a97a8; }
+  .msg { padding:10px 13px; border-radius:8px; font-size:14px; margin-bottom:14px; }
+  .msg.ok { background:var(--ok-bg); color:var(--ok); }
+  .msg.warn { background:var(--warn-bg); color:var(--warn); }
+  .msg.err { background:var(--err-bg); color:var(--err); }
+  .msg.info { background:#eef4fd; color:#1a4d9e; }
+  #console {
+    font-family:var(--mono); font-size:11.5px; line-height:1.45;
+    background:#10151d; color:#c7d2e0; padding:11px; height:340px;
+    overflow-y:auto; white-space:pre-wrap; word-break:break-all; margin:0;
+  }
+  #console .tx { color:#7fc4ff; }
+  #console .rx { color:#9be49b; }
+  #console .sys { color:#f0c674; }
+  dl.status { margin:0; display:grid; grid-template-columns:auto 1fr; gap:5px 12px; font-size:13px; }
+  dl.status dt { color:var(--muted); }
+  dl.status dd { margin:0; font-family:var(--mono); font-size:12px; word-break:break-all; }
+  .empty { color:var(--muted); font-size:13px; font-style:italic; }
+  .unsupported { max-width:640px; margin:60px auto; }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>Configuration de la pointeuse</h1>
+    <div class="sub">DoliExpert &middot; DoliPointage</div>
+  </div>
+  <div class="spacer"></div>
+  <div id="linkState"><span class="dot" id="dot"></span><span id="linkText">Non connectee</span></div>
+  <button id="btnConnect" class="primary">Connecter la pointeuse</button>
+  <button id="btnDisconnect" disabled>Deconnecter</button>
+</header>
+
+<main id="app" hidden>
+  <div>
+    <div id="banner"></div>
+
+    <div class="card" id="intro" style="margin-bottom:18px;">
+      <h2>Avant de commencer</h2>
+      <div class="body">
+        <ol style="margin:0 0 14px; padding-left:20px;">
+          <li>Brancher la pointeuse sur le PC avec un cable USB <b>de donnees</b>
+              (certains cables ne transportent que le courant).</li>
+          <li>Fermer tout autre logiciel utilisant le port : moniteur serie,
+              Arduino IDE, VS Code. <b>Un seul programme a la fois.</b></li>
+          <li>Cliquer sur <b>Connecter la pointeuse</b> en haut a droite, puis
+              choisir le port dans la fenetre proposee par le navigateur.</li>
+        </ol>
+        <p class="hint" style="margin:0;">
+          La pointeuse redemarre a la connexion : son demarrage defile dans la
+          console et les parametres apparaissent au bout de quelques secondes.
+          <br>Navigateurs compatibles : <b>Chrome</b>, <b>Edge</b> ou <b>Opera</b>
+          sur ordinateur. Aucune installation n'est necessaire.
+        </p>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px;">
+      <h2>Parametres<small id="fwLine">&nbsp;</small></h2>
+      <div class="body">
+        <div id="form"><p class="empty">Connecte la pointeuse pour charger ses parametres.</p></div>
+        <div class="row" style="margin-top:6px;">
+          <button id="btnSave" class="primary" disabled>Enregistrer dans la pointeuse</button>
+          <button id="btnReload" disabled>Recharger</button>
+          <button id="btnReboot" disabled>Redemarrer</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <div class="card" style="margin-bottom:18px;">
+      <h2>Diagnostic</h2>
+      <div class="body">
+        <div class="row" style="margin-bottom:12px;">
+          <button id="btnTest" disabled>Tester Dolibarr</button>
+          <button id="btnStatus" disabled>Rafraichir l'etat</button>
+        </div>
+        <div id="testResult"></div>
+        <dl class="status" id="statusList"><dd class="empty" style="grid-column:1/-1">Aucun releve.</dd></dl>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Console<small>Traces de la pointeuse en direct</small></h2>
+      <pre id="console"></pre>
+      <div class="body" style="padding:10px 12px; border-top:1px solid var(--line);">
+        <button id="btnClear">Vider</button>
+      </div>
+    </div>
+  </div>
+  <div style="grid-column:1/-1; text-align:center; color:var(--muted); font-size:12px; padding:6px 0 4px;">
+    Outil de configuration <span id="pageVer"></span> &middot;
+    <a href="https://www.doliexpert.com" style="color:var(--muted);">DoliExpert</a> &middot;
+    fonctionne avec le firmware DoliPointage 2.0 et superieur
+  </div>
+</main>
+
+<div class="unsupported" id="unsupported" hidden>
+  <div class="card"><div class="body">
+    <div class="msg err" style="margin:0 0 12px;">Ce navigateur ne sait pas dialoguer avec un port serie.</div>
+    <p>La configuration par USB utilise l'API <b>Web Serial</b>, disponible sur
+       <b>Chrome</b>, <b>Edge</b> et <b>Opera</b> sur ordinateur. Firefox, Safari
+       et les navigateurs mobiles ne la proposent pas.</p>
+    <p class="hint">Si tu es bien sur Chrome ou Edge : la page doit etre servie en
+       <b>https://</b> ou depuis <b>http://localhost</b>. Ouverte par double-clic
+       (<span class="key">file://</span>), l'API reste indisponible.</p>
+  </div></div>
+</div>
+
+<script>
+"use strict";
+
+// Portees definies dans include/config.h
+const CFG_LOCAL = 1, CFG_SERVER = 2, CFG_SECRET = 4;
+const PREFIX = "#CFG#";
+const PAGE_VERSION = "1.2";
+const BAUD = 115200;
+
+const $ = (id) => document.getElementById(id);
+let port = null, reader = null, writer = null;
+let rxBuffer = "";
+let pending = null;              // une commande a la fois
+let schema = [], values = {}, lastScan = null;
+let loaded = false;                 // parametres reellement charges ?
+let waitTimer = null;               // attente active d'une pointeuse lente
+
+// ---------------------------------------------------------------- console
+function log(text, kind) {
+  const el = $("console");
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 30;
+  const span = document.createElement("span");
+  if (kind) span.className = kind;
+  span.textContent = text + "\n";
+  el.appendChild(span);
+  while (el.childNodes.length > 600) el.removeChild(el.firstChild);
+  if (atBottom) el.scrollTop = el.scrollHeight;
+}
+
+function banner(html, kind) {
+  $("banner").innerHTML = html ? '<div class="msg ' + kind + '">' + html + "</div>" : "";
+}
+
+function setLink(connected, label) {
+  const intro = $("intro");
+  if (intro) intro.hidden = connected;
+  $("dot").className = "dot" + (connected ? " on" : "");
+  $("linkText").textContent = label;
+  $("btnConnect").disabled = connected;
+  $("btnDisconnect").disabled = !connected;
+  for (const id of ["btnReload", "btnReboot", "btnTest", "btnStatus"])
+    $(id).disabled = !connected;
+  // Enregistrer reste inactif tant que les parametres ne sont pas charges,
+  // pour ne jamais envoyer un formulaire vide a la pointeuse.
+  $("btnSave").disabled = !connected || !loaded;
+}
+
+// ---------------------------------------------------------------- liaison
+async function connect() {
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: BAUD });
+    // DTR et RTS pilotent EN et IO0 sur les cartes ESP32 : les laisser actifs
+    // maintiendrait la carte en reset ou en mode telechargement.
+    try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
+  } catch (e) {
+    if (e && e.name === "NotFoundError") return;       // dialogue annule
+    // Cas de loin le plus frequent : le port est encore detenu par un autre
+    // programme, ou par un onglet precedent. Fermer une fenetre ne suffit pas
+    // toujours a le liberer.
+    banner("Ouverture du port impossible : " + e.message +
+           "<br><span class='hint'>Dans l'ordre :<br>" +
+           "<b>1.</b> Debranche puis rebranche le cable USB, et reessaie. " +
+           "Cela suffit dans la plupart des cas.<br>" +
+           "<b>2.</b> Quitte <b>completement</b> les programmes qui utilisent le port " +
+           "(moniteur serie, Arduino IDE, VS Code) : <b>Cmd+Q</b> sur Mac, " +
+           "<b>Alt+F4</b> sur Windows. Fermer la fenetre ne libere pas toujours le port.<br>" +
+           "<b>3.</b> Quitte le navigateur en entier et rouvre cette page : un onglet " +
+           "precedemment connecte peut encore retenir le port." +
+           "</span>", "err");
+    port = null;
+    return;
+  }
+
+  writer = port.writable.getWriter();
+  setLink(true, "Connectee");
+  banner("", "");
+  log("--- port ouvert (" + BAUD + " bauds) ---", "sys");
+  readLoop();
+
+  try {
+    const hello = await handshake();
+    $("fwLine").textContent = hello.product + " — firmware " + hello.fw + " — protocole v" + hello.proto;
+    if (hello.proto !== 1)
+      banner("Cette page attend le protocole v1, la pointeuse annonce v" + hello.proto +
+             ". Certaines fonctions peuvent ne pas repondre.", "warn");
+    await loadAll();
+  } catch (e) {
+    // La pointeuse peut mettre longtemps a repondre : sur un site ou le WiFi
+    // n'est pas encore configure, elle passe d'abord par ses tentatives de
+    // connexion. On continue donc d'appeler jusqu'a ce qu'elle reponde.
+    keepWaiting();
+  }
+}
+
+// Ouvrir le port fait redemarrer la carte : les signaux DTR et RTS pilotent
+// son reset, et le pilote USB les active brievement avant qu'on puisse les
+// remettre a zero. La pointeuse met donc quelques secondes a repondre, le
+// temps d'initialiser le lecteur, l'ecran et le WiFi. On insiste jusqu'a ce
+// qu'elle reponde plutot que d'abandonner au premier silence.
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+async function handshake(totalMs) {
+  const deadline = Date.now() + (totalMs || 25000);
+  let attempt = 0, lastErr = null;
+  while (Date.now() < deadline) {
+    attempt++;
+    if (attempt === 2) banner("Demarrage de la pointeuse en cours, patiente quelques secondes...", "info");
+    try { return await send("hello", {}, 1800); }
+    catch (e) { lastErr = e; await sleep(400); }
+  }
+  throw lastErr || new Error("aucune reponse");
+}
+
+async function disconnect() {
+  try { if (reader) await reader.cancel(); } catch (e) {}
+  try { if (writer) { writer.releaseLock(); writer = null; } } catch (e) {}
+  try { if (port) await port.close(); } catch (e) {}
+  stopWaiting();
+  port = null;
+  loaded = false;
+  setLink(false, "Non connectee");
+  log("--- port ferme ---", "sys");
+}
+
+async function readLoop() {
+  const decoder = new TextDecoder();
+  try {
+    while (port && port.readable) {
+      reader = port.readable.getReader();
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          rxBuffer += decoder.decode(value, { stream: true });
+          let i;
+          while ((i = rxBuffer.search(/[\r\n]/)) >= 0) {
+            const line = rxBuffer.slice(0, i);
+            rxBuffer = rxBuffer.slice(i + 1);
+            if (line.length) handleLine(line);
+          }
+          if (rxBuffer.length > 8192) rxBuffer = "";     // garde-fou
+        }
+      } finally { reader.releaseLock(); reader = null; }
+    }
+  } catch (e) {
+    log("--- liaison interrompue : " + e.message + " ---", "sys");
+    stopWaiting();
+    setLink(false, "Deconnectee");
+  }
+}
+
+function handleLine(line) {
+  if (!line.startsWith(PREFIX)) { log(line); return; }   // trace de fonctionnement
+  const raw = line.slice(PREFIX.length);
+  log("< " + raw, "rx");
+  let msg;
+  try { msg = JSON.parse(raw); }
+  catch (e) { return; }
+  if (pending && (msg.cmd === pending.cmd || msg.cmd === "?")) {
+    const p = pending; pending = null;
+    clearTimeout(p.timer);
+    if (msg.ok) p.resolve(msg);
+    else p.reject(new Error(msg.err || "commande refusee"));
+  }
+}
+
+function send(cmd, extra, timeoutMs) {
+  if (!writer) return Promise.reject(new Error("port ferme"));
+  if (pending) return Promise.reject(new Error("une commande est deja en cours"));
+  const payload = JSON.stringify(Object.assign({ cmd }, extra || {}));
+  return new Promise((resolve, reject) => {
+    pending = {
+      cmd, resolve, reject,
+      timer: setTimeout(() => {
+        pending = null;
+        reject(new Error("pas de reponse apres " + (timeoutMs / 1000) + " s"));
+      }, timeoutMs || 6000)
+    };
+    log("> " + payload, "tx");
+    writer.write(new TextEncoder().encode(payload + "\n")).catch((e) => {
+      if (pending) { clearTimeout(pending.timer); pending = null; }
+      reject(e);
+    });
+  });
+}
+
+// Attente active : la page rappelle la pointeuse jusqu'a ce qu'elle reponde.
+// Cas typique : le boitier est en train d'essayer un reseau WiFi absent, ou
+// son portail de secours vient de s'ouvrir. Sans cela, la page abandonnait
+// juste avant que la pointeuse ne devienne disponible.
+function keepWaiting() {
+  if (waitTimer) return;
+  let elapsed = 0;
+  const showWaiting = () => {
+    const m = Math.floor(elapsed / 60), sec = elapsed % 60;
+    banner("En attente de la pointeuse… (" + (m ? m + " min " : "") + sec + " s)" +
+           "<br><span class='hint'>Elle termine sa sequence de demarrage. Si son reseau WiFi " +
+           "n'est plus joignable, cela peut prendre jusqu'a une minute. " +
+           "La page se connecte automatiquement des qu'elle repond.</span>", "info");
+  };
+  showWaiting();
+  const tick = async () => {
+    if (!port) { stopWaiting(); return; }
+    if (pending) return;                       // une commande est deja en vol
+    elapsed += 3;
+    try {
+      const hello = await send("hello", {}, 2200);
+      stopWaiting();
+      $("fwLine").textContent = hello.product + " — firmware " + hello.fw + " — protocole v" + hello.proto;
+      await loadAll();
+      banner("Pointeuse detectee, parametres charges.", "ok");
+    } catch (err) {
+      showWaiting();
+    }
+  };
+  waitTimer = setInterval(tick, 3000);
+  tick();
+}
+
+function stopWaiting() {
+  if (waitTimer) { clearInterval(waitTimer); waitTimer = null; }
+}
+
+// ---------------------------------------------------------------- formulaire
+async function loadAll() {
+  loaded = false;
+  schema = (await send("schema", {}, 8000)).fields;
+  values = (await send("get", {}, 8000)).cfg;
+  loaded = true;
+  $("btnSave").disabled = false;
+  renderForm();
+  refreshStatus().catch(() => {});
+}
+
+function groupOf(f) { return (f.f & CFG_SERVER) ? "expl" : "conn"; }
+
+function renderForm() {
+  const groups = {
+    conn: { title: "Connexion et serveur",
+            note: "Reglable ici uniquement. Dolibarr ne peut pas modifier ces valeurs.", fields: [] },
+    expl: { title: "Exploitation",
+            note: "Egalement pilotable depuis Dolibarr par la suite.", fields: [] }
+  };
+  for (const f of schema) groups[groupOf(f)].fields.push(f);
+
+  const host = $("form");
+  host.innerHTML = "";
+  for (const key of ["conn", "expl"]) {
+    const g = groups[key];
+    if (!g.fields.length) continue;
+    const h = document.createElement("div");
+    h.innerHTML = '<div style="margin:4px 0 12px;padding-bottom:6px;border-bottom:1px solid var(--line);">' +
+                  '<b style="font-size:13px;">' + g.title + '</b>' +
+                  '<div class="hint">' + g.note + "</div></div>";
+    host.appendChild(h);
+    for (const f of g.fields) host.appendChild(fieldNode(f));
+  }
+}
+
+function fieldNode(f) {
+  const wrap = document.createElement("label");
+  wrap.className = "field";
+  const secret = !!(f.f & CFG_SECRET);
+  const val = values[f.k];
+
+  const lbl = document.createElement("span");
+  lbl.className = "lbl";
+  lbl.innerHTML = "<b>" + esc(f.l) + '</b> <span class="key">' + esc(f.k) + "</span>";
+  wrap.appendChild(lbl);
+
+  let input;
+  if (f.t === "u32") {
+    input = document.createElement("input");
+    input.type = "number"; input.min = "0"; input.step = "1";
+    input.value = (val === undefined ? 0 : val);
+  } else {
+    input = document.createElement("input");
+    input.type = secret ? "password" : "text";
+    input.maxLength = f.n;
+    input.value = (val === undefined ? "" : val);
+    if (secret) input.autocomplete = "new-password";
+  }
+  input.dataset.key = f.k;
+  input.dataset.type = f.t;
+  input.dataset.orig = input.value;
+  wrap.appendChild(input);
+
+  if (secret && val === "***") {
+    const h = document.createElement("div");
+    h.className = "hint";
+    h.textContent = "Valeur enregistree, masquee. La laisser telle quelle pour ne pas la changer.";
+    wrap.appendChild(h);
+  }
+  if (f.k === "wifi_ssid") {
+    const bar = document.createElement("div");
+    bar.style.marginTop = "6px";
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = "Scanner les reseaux";
+    b.onclick = () => doScan(input, b);
+    bar.appendChild(b);
+    const out = document.createElement("span");
+    out.style.marginLeft = "9px"; out.className = "hint"; out.id = "scanInfo";
+    bar.appendChild(out);
+    wrap.appendChild(bar);
+  }
+  if (f.k === "site_name") {
+    const h = document.createElement("div");
+    h.className = "hint";
+    h.textContent = "Affiche en haut a gauche de l'ecran. Tronque a 11 caracteres, l'heure occupe la droite.";
+    wrap.appendChild(h);
+  }
+  return wrap;
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function collect() {
+  const cfg = {};
+  for (const el of $("form").querySelectorAll("input")) {
+    const k = el.dataset.key;
+    if (!k) continue;
+    if (el.dataset.type === "u32") cfg[k] = parseInt(el.value, 10) || 0;
+    else cfg[k] = el.value;      // "***" inchange : le firmware l'ignore
+  }
+  return cfg;
+}
+
+// ---------------------------------------------------------------- actions
+async function doScan(input, btn) {
+  const info = $("scanInfo");
+  btn.disabled = true; info.textContent = "Recherche en cours (2 a 3 s)...";
+  try {
+    const r = await send("scan", {}, 15000);
+    lastScan = r.nets || [];
+    if (!lastScan.length) { info.textContent = "Aucun reseau detecte."; return; }
+    lastScan.sort((a, b) => b.rssi - a.rssi);
+    const sel = document.createElement("select");
+    sel.innerHTML = '<option value="">-- choisir un reseau --</option>' +
+      lastScan.map((n) => '<option value="' + esc(n.ssid) + '">' + esc(n.ssid) +
+        "  (" + n.rssi + " dBm" + (n.enc ? "" : ", ouvert") + ")</option>").join("");
+    sel.style.marginTop = "6px";
+    sel.onchange = () => { if (sel.value) input.value = sel.value; };
+    const old = input.parentNode.querySelector("select");
+    if (old) old.remove();
+    input.parentNode.insertBefore(sel, input.nextSibling);
+    info.textContent = lastScan.length + " reseau(x) sur " + (r.total || lastScan.length) + " detecte(s).";
+  } catch (e) {
+    info.textContent = "Echec : " + e.message;
+  } finally { btn.disabled = false; }
+}
+
+async function doSave() {
+  const btn = $("btnSave");
+  btn.disabled = true;
+  try {
+    const before = values.wifi_ssid;
+    const cfg = collect();
+    const r = await send("set", { cfg }, 8000);
+    await send("save", {}, 8000);
+    values = (await send("get", {}, 6000)).cfg;
+    renderForm();
+    let m = "Configuration enregistree (" + r.changed + " parametre" + (r.changed > 1 ? "s" : "") + " modifie" + (r.changed > 1 ? "s" : "") + ").";
+    if (cfg.wifi_ssid !== before)
+      m += " Le reseau WiFi a change : redemarre la pointeuse pour qu'elle s'y connecte.";
+    banner(m, r.changed ? "ok" : "info");
+  } catch (e) {
+    banner("Echec de l'enregistrement : " + e.message, "err");
+  } finally { btn.disabled = false; }
+}
+
+async function doTest() {
+  const btn = $("btnTest"), out = $("testResult");
+  btn.disabled = true;
+  out.innerHTML = '<div class="msg info">Test en cours...</div>';
+  try {
+    const r = await send("test", {}, 20000);
+    const kind = r.verdict === "ok" ? "ok" : (r.verdict === "no_wifi" || r.verdict === "no_url") ? "warn" : "err";
+    let extra = "";
+    if (r.http) extra += " <span class='key'>HTTP " + r.http + "</span>";
+    if (r.status) extra += " <span class='key'>" + esc(r.status) + "</span>";
+    let advice = "";
+    if (r.verdict === "bad_url" || r.verdict === "not_api")
+      advice = "<div class='hint'>Verifie l'URL : elle doit finir par <span class='key'>/custom/dolipointage/public/api_pointer.php</span> et partir de la racine de Dolibarr.</div>";
+    if (r.verdict === "bad_key")
+      advice = "<div class='hint'>La cle doit etre identique a celle du module : Configuration &rsaquo; Modules &rsaquo; DoliPointage &rsaquo; Reglages.</div>";
+    out.innerHTML = '<div class="msg ' + kind + '">' + esc(r.message) + extra + advice + "</div>";
+  } catch (e) {
+    out.innerHTML = '<div class="msg err">Echec du test : ' + esc(e.message) + "</div>";
+  } finally { btn.disabled = false; }
+}
+
+async function refreshStatus() {
+  const r = await send("status", {}, 8000);
+  const rows = [
+    ["WiFi", r.wifi], ["Reseau", r.ssid], ["Adresse IP", r.ip],
+    ["Signal", r.rssi !== undefined ? r.rssi + " dBm" : undefined],
+    ["Heure", r.time], ["Heure synchronisee", r.synced === undefined ? undefined : (r.synced ? "oui" : "non")],
+    ["Fonctionne depuis", r.uptime_s !== undefined ? formatUptime(r.uptime_s) : undefined],
+    ["Memoire libre", r.heap !== undefined ? Math.round(r.heap / 1024) + " ko" : undefined],
+    ["Dernier badge", r.last_uid || "aucun"]
+  ].filter((x) => x[1] !== undefined && x[1] !== "");
+  $("statusList").innerHTML = rows.map((x) => "<dt>" + esc(x[0]) + "</dt><dd>" + esc(x[1]) + "</dd>").join("");
+}
+
+function formatUptime(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  if (d) return d + " j " + h + " h";
+  if (h) return h + " h " + m + " min";
+  return m + " min";
+}
+
+async function doReboot() {
+  if (!confirm("Redemarrer la pointeuse ?\n\nLa liaison sera coupee quelques secondes.")) return;
+  try {
+    await send("reboot", {}, 6000);
+    banner("Redemarrage demande. Reconnecte-toi dans quelques secondes.", "info");
+    setTimeout(disconnect, 800);
+  } catch (e) { banner("Echec : " + e.message, "err"); }
+}
+
+// ---------------------------------------------------------------- demarrage
+if (!("serial" in navigator)) {
+  $("unsupported").hidden = false;
+} else {
+  $("app").hidden = false;
+  $("btnConnect").onclick = connect;
+  $("btnDisconnect").onclick = disconnect;
+  $("btnSave").onclick = doSave;
+  $("btnReload").onclick = () => loadAll().then(() => banner("Parametres rechargés depuis la pointeuse.", "info"))
+                                          .catch((e) => banner("Echec : " + e.message, "err"));
+  $("btnReboot").onclick = doReboot;
+  $("btnTest").onclick = doTest;
+  $("btnStatus").onclick = () => refreshStatus().catch((e) => banner("Echec : " + e.message, "err"));
+  $("btnClear").onclick = () => { $("console").textContent = ""; };
+  navigator.serial.addEventListener("disconnect", () => {
+    if (port) { setLink(false, "Cable debranche"); log("--- peripherique retire ---", "sys"); port = null; }
+  });
+  $("pageVer").textContent = "v" + PAGE_VERSION;
+  setLink(false, "Non connectee");
+}
+</script>
+</body>
+</html>

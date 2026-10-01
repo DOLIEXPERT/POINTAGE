@@ -27,3 +27,12 @@ doliexpert-timeclock/include/secrets.h
 vendor/
 conf/conf.php
 documents/
+
+# ---- Sauvegardes de secrets (JAMAIS versionnees) ----
+**/secrets.h.bak*
+**/secrets.h.old
+**/secrets.h.save
+
+# ---- Tests natifs (artefacts locaux) ----
+doliexpert-timeclock/tools/native-tests/ArduinoJson.h
+doliexpert-timeclock/tools/native-tests/test_config
