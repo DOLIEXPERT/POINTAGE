@@ -2759,42 +2759,100 @@ class DolipointageEvent
     }
 
     /**
-     * Crée un message interne Dolibarr (actioncomm de type note).
+     * Crée l'événement d'agenda qui accompagne une alerte (retard, sortie
+     * manquante).
      *
-     * @param  int    $to_user_id  Destinataire
-     * @param  string $message     Texte du message
-     * @param  int    $fk_user_src Employé concerné
+     * RÉÉCRIT LE 22/10/2026, APRÈS LA MONTÉE EN DOLIBARR 24.0.2.
+     *
+     * Cette méthode écrivait dans `llx_actioncomm` par un INSERT littéral, avec
+     * dix-huit noms de colonnes figés dans le module. Elle date du tout premier
+     * commit — c'est un héritage, jamais retouché depuis. Le 22/10, la montée en
+     * 24.0.2 l'a cassée :
+     *
+     *     DB_ERROR_NOSUCHFIELD Unknown column 'durationp_sec' in 'INSERT INTO'
+     *
+     * Et le relevé du schéma 24 montre que **trois** colonnes ont disparu, pas
+     * une : `durationp_sec`, `fk_user_done` et `note`. Retirer la première
+     * aurait fait échouer la requête sur la deuxième, puis sur la troisième.
+     *
+     * ON PASSE DONC PAR L'OBJET DU CŒUR, qui connaît son propre schéma. Le
+     * module cesse de nommer des colonnes qu'il ne maîtrise pas, et la prochaine
+     * montée de version ne le concernera plus.
+     *
+     * SÉMANTIQUE CONSERVÉE À L'IDENTIQUE :
+     *   - auteur de l'événement  = le salarié concerné (comme `fk_user_author`) ;
+     *   - propriétaire           = le responsable désigné (comme `fk_user_action`) ;
+     *   - libellé et note        = le message d'alerte ;
+     *   - avancement             = 100 %, type AC_OTH_AUTO.
+     * `fk_user_done` n'est pas remplacé : la colonne n'existe plus, et elle
+     * valait déjà le propriétaire.
+     *
+     * NON BLOQUANT, ET C'EST LA RÈGLE DEPUIS L'ORIGINE : si l'agenda refuse,
+     * on le journalise et on continue. Le pointage est déjà enregistré, et
+     * l'e-mail comme le Telegram partent par un autre chemin. C'est ce qui a
+     * fait qu'entre le 22/10 et ce correctif, aucune heure n'a été perdue —
+     * seule la trace d'agenda manquait.
+     *
+     * @param  int    $to_user_id  Destinataire : le responsable désigné
+     * @param  string $message     Texte de l'alerte
+     * @param  int    $fk_user_src Salarié concerné
      * @return void
      */
     private function createInternalMessage($to_user_id, $message, $fk_user_src)
     {
-        global $conf;
+        global $conf, $user;
 
-        // Utilise la table llx_actioncomm (agenda Dolibarr) pour les notifications internes
-        $sql = "INSERT INTO " . MAIN_DB_PREFIX . "actioncomm"
-            . " (datec, datep, datep2, durationp, durationp_sec,"
-            . "  fk_action, fk_soc, note, label, percent,"
-            . "  fk_user_author, fk_user_action, fk_user_done,"
-            . "  priority, fulldayevent, location, entity, extraparams)"
-            . " VALUES ("
-            . "'" . $this->db->idate(dol_now()) . "',"
-            . "'" . $this->db->idate(dol_now()) . "',"
-            . "NULL, 0, 0,"
-            . "(SELECT id FROM " . MAIN_DB_PREFIX . "c_actioncomm WHERE code = 'AC_OTH_AUTO' LIMIT 1),"
-            . "NULL,"
-            . "'" . $this->db->escape($message) . "',"
-            . "'" . $this->db->escape($message) . "',"
-            . "100,"
-            . (int) $fk_user_src . ","
-            . (int) $to_user_id . ","
-            . (int) $to_user_id . ","
-            . "0, 0, '',"
-            . (int) $conf->entity . ","
-            . "'')"
-        ;
+        $to_user_id = (int) $to_user_id;
+        if ($to_user_id <= 0) {
+            return;
+        }
 
-        $this->db->query($sql);
-        // On ne bloque pas si l'alerte échoue — le pointage est déjà enregistré
+        require_once DOL_DOCUMENT_ROOT . '/comm/action/class/actioncomm.class.php';
+        require_once DOL_DOCUMENT_ROOT . '/user/class/user.class.php';
+
+        // L'AUTEUR, dans l'ordre de préférence : le salarié concerné — c'est ce
+        // que faisait l'ancien INSERT —, puis l'utilisateur connecté, puis le
+        // responsable. Ni le cron ni l'API de la pointeuse n'ont d'utilisateur
+        // connecté : sans ce repli, create() n'aurait personne à qui attribuer
+        // l'événement.
+        $auteur = null;
+        foreach ([(int) $fk_user_src, $to_user_id] as $candidat) {
+            if ($candidat > 0) {
+                $u = new User($this->db);
+                if ($u->fetch($candidat) > 0) {
+                    $auteur = $u;
+                    break;
+                }
+            }
+        }
+        if ($auteur === null && is_object($user) && !empty($user->id)) {
+            $auteur = $user;
+        }
+        if ($auteur === null) {
+            dol_syslog('DoliPointage : aucun auteur utilisable pour l\'événement d\'agenda'
+                . ' (salarié=' . (int) $fk_user_src . ', responsable=' . $to_user_id . ')', LOG_WARNING);
+            return;
+        }
+
+        $evt = new ActionComm($this->db);
+        $evt->type_code    = 'AC_OTH_AUTO';
+        // Le libellé est borné : la colonne ne tient pas un message entier, et
+        // le texte complet reste dans la note.
+        $evt->label        = dol_trunc($message, 250);
+        $evt->note_private = $message;
+        $evt->datep        = dol_now();
+        $evt->datef        = dol_now();
+        $evt->percentage   = 100;
+        $evt->userownerid  = $to_user_id;
+        $evt->entity       = $conf->entity;
+
+        $res = $evt->create($auteur);
+        if ($res <= 0) {
+            // On ne bloque pas : le pointage est déjà enregistré, et l'alerte
+            // part par e-mail et par Telegram.
+            dol_syslog('DoliPointage : événement d\'agenda non créé — '
+                . ($evt->error ?: implode(', ', (array) $evt->errors)), LOG_WARNING);
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────
