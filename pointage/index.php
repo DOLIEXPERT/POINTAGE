@@ -589,6 +589,16 @@ print '<button type="submit" formaction="export_csv.php" class="dp-btn-primary" 
         : 'Une ligne par employé : heures théoriques et réalisées, solde, absences, congés, retards').'">'
     . 'Exporter CSV</button>';
 
+// Classeur Excel, demande du client du 02/11/2026 : onglet de synthèse (prévu,
+// réalisé, écart en heures:minutes ET en centièmes), puis un onglet par employé
+// jour par jour avec sous-totaux hebdomadaires. Les deux formats y figurent :
+// le sélecteur « format » ne le concerne pas.
+print '<button type="submit" formaction="export_xlsx.php" class="dp-btn-primary" id="dp-xlsx-btn"'
+    . ' title="'.dol_escape_htmltag($export_fk_user > 0
+        ? 'Classeur Excel de l\'employé choisi : synthèse + son détail jour par jour'
+        : 'Classeur Excel : synthèse de tous les employés + un onglet par employé, jour par jour').'">'
+    . 'Exporter Excel</button>';
+
 // Le récapitulatif est le document d'UN employé. Sans employé choisi, il n'y a
 // pas de document à produire : le bouton est grisé et dit pourquoi, plutôt que
 // d'ouvrir celui d'un employé pris au hasard dans la liste.
@@ -612,6 +622,7 @@ print <<<'JSBAR'
     var btn  = document.getElementById('dp-pdf-btn');
     var wrap = document.getElementById('dp-pdf-wrap');
     var csv  = document.getElementById('dp-csv-btn');
+    var xlsx = document.getElementById('dp-xlsx-btn');
     if (!sel || !btn || !wrap) { return; }
     var PDF_OK   = "Le récapitulatif mensuel de l'employé choisi, prêt à imprimer";
     var PDF_VIDE = "Choisissez un employé pour générer son récapitulatif";
@@ -622,6 +633,9 @@ print <<<'JSBAR'
         btn.disabled = !un;
         wrap.setAttribute('title', un ? PDF_OK : PDF_VIDE);
         if (csv) { csv.setAttribute('title', un ? CSV_UN : CSV_TOUS); }
+        if (xlsx) { xlsx.setAttribute('title', un
+            ? "Classeur Excel de l'employé choisi : synthèse + son détail jour par jour"
+            : "Classeur Excel : synthèse de tous les employés + un onglet par employé, jour par jour"); }
     }
     sel.addEventListener('change', maj);
     maj();
