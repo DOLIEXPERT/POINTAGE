@@ -1,2 +1,11 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Fins de ligne : LF PARTOUT, y compris dans les copies de travail Windows.
+#
+# « text=auto » seul normalisait en LF dans le dépôt, mais rendait des CRLF au
+# moment du clone sous Windows. Les fichiers d'une copie locale n'avaient alors
+# plus la même empreinte que ceux du serveur, qui est en LF — un octet de plus
+# par ligne. Le 02/11/2026, c'est ce qui a fait croire à 31 fichiers divergents
+# entre le dépôt et la production, alors qu'un seul différait réellement.
+#
+# « eol=lf » impose le LF aussi à la sortie : un md5 calculé sur un poste, dans
+# le dépôt ou sur le serveur donne désormais le même résultat.
+* text=auto eol=lf
