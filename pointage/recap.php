@@ -60,8 +60,13 @@ $sql_ev = "SELECT e.type_pointage, e.section, e.pointage_dt,"
     . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
     . " WHERE e.entity=".(int)$conf->entity
     . " AND e.fk_user=".$fk_user_target
-    . " AND DATE(e.pointage_dt) BETWEEN '".$db->escape($date_start)."'"
-    . "   AND '".$db->escape($date_end)."'"
+    // SEPT JOURS DE PLUS DE CHAQUE CÔTÉ. Les tranches hebdomadaires se
+    // calculent sur la semaine civile entière : les journées du mois voisin
+    // qui appartiennent à une semaine à cheval ont besoin de leurs pointages.
+    // Les clés surnuméraires sont sans effet sur getRecapMensuel(), qui ne lit
+    // que les dates de son mois.
+    . " AND DATE(e.pointage_dt) BETWEEN '".$db->escape(date('Y-m-d', strtotime($date_start.' -7 days')))."'"
+    . "   AND '".$db->escape(date('Y-m-d', strtotime($date_end.' +7 days')))."'"
     . " AND e.corrected=0"
     // Un pointage supprimé ne compte plus dans le récapitulatif mensuel.
     . " AND e.deleted=0"
@@ -163,6 +168,14 @@ $total_conge_min = isset($recap['minutes_conges']) ? (int) $recap['minutes_conge
 // maintien de salaire d'une journée où l'atelier était fermé ; les heures
 // travaillées un jour de fermeture sont celles que le comptable aura à
 // traiter. Le module ne les majore pas et ne dit pas si elles sont payées.
+// Les tranches hebdomadaires, calculées une fois pour tout le document : la
+// ligne de chaque semaine y lit la sienne, le bloc de synthèse lit le cumul.
+//
+// Les journées du mois voisin servent à reconstituer les semaines à cheval :
+// sans elles, les tranches de la semaine du 30/11 au 06/12 vaudraient zéro sur
+// novembre ET sur décembre.
+$tr_complement = $dp_moteur->minutesSemainesACheval($fk_user_target, $year, $month, $events_by_day);
+$tranches      = dolipointage_tranches($recap['days'], $tr_complement, sprintf('%04d-%02d', $year, $month));
 $total_ferie_paye_min    = isset($recap['minutes_feries_chomees_payees']) ? (int) $recap['minutes_feries_chomees_payees'] : 0;
 $total_ferie_npaye_min   = isset($recap['minutes_feries_chomees_non_payees']) ? (int) $recap['minutes_feries_chomees_non_payees'] : 0;
 $total_ferie_trav_min  = isset($recap['minutes_feries_travaillees']) ? (int) $recap['minutes_feries_travaillees'] : 0;
@@ -272,6 +285,15 @@ td.day-label{text-align:left;font-weight:600}
 tr.semaine td{background:#eef2f7;font-weight:700;border-top:1px solid #c9d4e2;border-bottom:1px solid #c9d4e2}
 .sem-partielle{font-weight:400;color:#92400e;font-size:9px}
 .sem-theo{font-weight:400;color:#666}
+.sem-tranches{font-size:8px;font-weight:400;color:#1d4ed8;margin-top:1px}
+.tranches{width:100%;border-collapse:collapse;margin-top:14px;font-size:11px}
+.tranches td{padding:4px 8px;border-bottom:1px solid #eef2f7}
+.tranches tr.tr-tot td{font-weight:700;background:#eef2f7;border-bottom:1px solid #c9d4e2}
+.tranches td.tr-val{text-align:right;width:110px;font-variant-numeric:tabular-nums}
+.tranches tr.tr-dont td:first-child{padding-left:26px;color:#1d4ed8}
+.tranches tr.tr-dont td.tr-val{color:#1d4ed8}
+.note-tranches{font-size:9px;color:#666;margin:6px 2px 0;line-height:1.5}
+.note-cheval{font-size:10px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:4px;padding:6px 8px;margin:8px 2px 0;line-height:1.5}
 .sem-plus{font-weight:700;color:#1565a8}
 .sem-moins{font-weight:700;color:#9a3412}
 .note-semaines{font-size:9px;color:#666;margin:6px 2px 0;line-height:1.5}
@@ -455,6 +477,19 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
                         <span class="sem-theo">/ <?= dolipointage_format_duration($sem_theo[$k]) ?></span>
                         <span class="<?= $sem_ecart < 0 ? 'sem-moins' : 'sem-plus' ?>">&middot;
                             <?= $sem_ecart < 0 ? '&minus;' : '+' ?><?= dolipointage_format_duration(abs($sem_ecart)) ?></span>
+                        <?php
+                        // Les tranches de CETTE semaine, et seulement si elle
+                        // dépasse 35 h. C'est la semaine qui est l'unité de
+                        // calcul : la poser ici, à côté de ses propres heures,
+                        // évite qu'on cherche à retrouver le découpage depuis
+                        // le cumul du mois.
+                        // Le texte est écrit par la bibliothèque : tranches de
+                        // la semaine, ou « tranches portées sur décembre 2026 »
+                        // quand elle est à cheval et rattachée à l'autre mois.
+                        $tr_txt = isset($tranches['semaines'][$k]['court']) ? $tranches['semaines'][$k]['court'] : '';
+                        if ($tr_txt !== ''): ?>
+                            <div class="sem-tranches"><?= htmlspecialchars($tr_txt) ?></div>
+                        <?php endif; ?>
                     </td>
                     <td></td>
                 </tr>
@@ -631,12 +666,59 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
         </div>
         <div class="summary-box s-hsup">
             <div class="val"><?= $total_hsup>0?'+'.dolipointage_format_duration($total_hsup):'0' ?></div>
-            <div class="lbl">Dépassements cumulés</div>
+            <?php /* « au planning », et non « cumulés » : deux chiffres voisins
+                     qui ne mesurent pas la même chose finissent additionnés. Celui-ci
+                     est l'écart aux horaires prévus, justifiable par le salarié ; les
+                     tranches ci-dessous comptent au-delà de 35 h par semaine. */ ?>
+            <div class="lbl">Dépassements au planning</div>
         </div>
         <div class="summary-box <?= $total_solde < 0 ? 's-solde-moins' : 's-solde-plus' ?>">
             <div class="val"><?= ($total_solde < 0 ? '−' : '+') . dolipointage_format_duration(abs($total_solde)) ?></div>
             <div class="lbl">Solde du mois</div>
         </div>
+    </div>
+
+    <?php
+    // ── LES TRANCHES DU MOIS ────────────────────────────────────────────
+    //
+    // Présentées comme le client les a écrites : le total, puis trois lignes
+    // « dont ». Pas des encadrés : trois cases de plus dans la rangée
+    // rendraient les onze illisibles, et surtout le mot « dont » dit ce
+    // qu'aucune case ne peut dire — que ces heures sont DÉJÀ dans le total,
+    // et qu'elles ne s'y ajoutent pas.
+    //
+    // Les trois paraissent même à zéro : c'est un document de paie, et une
+    // ligne absente ne se remarque pas.
+    $tr_lib = dolipointage_tranches_libelles();
+    $tr_m   = $tranches['mois'];
+    ?>
+    <table class="tranches">
+        <tr class="tr-tot">
+            <td>Heures travaillées</td>
+            <td class="tr-val"><?= dolipointage_format_duration($tr_m['minutes']) ?></td>
+        </tr>
+        <?php foreach (['c25', 's25', 's50'] as $tr_cle): ?>
+            <tr class="tr-dont">
+                <td><?= htmlspecialchars($tr_lib[$tr_cle]) ?></td>
+                <td class="tr-val"><?= dolipointage_format_duration($tr_m[$tr_cle]) ?></td>
+            </tr>
+        <?php endforeach; ?>
+    </table>
+    <?php
+    // LA MENTION QUI EMPÊCHE LE DOUBLE PAIEMENT. Elle n'apparaît que les mois
+    // qui portent une semaine à cheval : une mise en garde affichée tous les
+    // mois cesse d'être lue le troisième mois.
+    $tr_mention = dolipointage_tranches_mention($tranches);
+    if ($tr_mention !== ''): ?>
+        <div class="note-cheval"><?= htmlspecialchars($tr_mention) ?></div>
+    <?php endif; ?>
+    <div class="note-tranches">
+        Les tranches se calculent <b>sur la semaine civile entière</b>, du lundi au
+        dimanche, journées du mois voisin comprises, et sur les heures réellement
+        travaillées — un congé, une maladie ou un jour férié chômé ne les remplissent
+        pas. Elles sont ensuite additionnées : elles ne se déduisent pas du total du
+        mois. <b>Le module ne calcule aucun montant</b> : il range les heures et rappelle
+        le taux.
     </div>
 
     <!-- Signatures -->

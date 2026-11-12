@@ -89,7 +89,11 @@ $sql_ev = "SELECT e.fk_user, e.type_pointage, e.section,"
     . " e.pointage_dt, e.is_anomaly, e.anomaly_type, e.corrected"
     . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
     . " WHERE e.entity = " . (int) $conf->entity
-    . " AND DATE(e.pointage_dt) BETWEEN '" . $db->escape($date_start) . "' AND '" . $db->escape($date_end) . "'"
+    // Sept jours de plus de chaque côté : les semaines à cheval ont besoin des
+    // pointages du mois voisin. Les clés surnuméraires sont sans effet sur
+    // getRecapMensuel(), qui ne lit que les dates de son mois.
+    . " AND DATE(e.pointage_dt) BETWEEN '" . $db->escape(date('Y-m-d', strtotime($date_start . ' -7 days'))) . "'"
+    . " AND '" . $db->escape(date('Y-m-d', strtotime($date_end . ' +7 days'))) . "'"
     . " AND e.corrected = 0"
     . " AND e.deleted = 0"
     . ($fk_user_seul > 0 ? " AND e.fk_user = " . $fk_user_seul : "")
@@ -163,6 +167,15 @@ if ($fk_user_seul > 0) {
     // Sous-totaux hebdomadaires, comme sur le récapitulatif PDF. Les semaines
     // découpent le mois exactement : leur somme fait le total du mois, et une
     // semaine à cheval n'apparaît que pour ses journées de ce mois-ci.
+    // Les tranches, calculées avant la première ligne de semaine : la fermeture
+    // de semaine y lit le texte déjà écrit, mentions comprises.
+    $tranches = dolipointage_tranches(
+        $recap['days'],
+        $moteur->minutesSemainesACheval($fk_user_seul, $filter_year, $filter_month,
+            isset($all_events[$fk_user_seul]) ? $all_events[$fk_user_seul] : []),
+        sprintf('%04d-%02d', $filter_year, $filter_month)
+    );
+
     $sem_cle   = null;
     $sem_min   = 0;
     $sem_theo  = 0;
@@ -177,9 +190,14 @@ if ($fk_user_seul > 0) {
     // congés pris, ni les jours fériés chômés — sans quoi la somme des semaines
     // ne ferait plus le total. L'omission des fériés a été mesurée le
     // 12/11/2026, sur le classeur Excel qui portait la même.
-    $ligne_semaine = function ($cle, $min, $theo, $jours) use ($out, $sep, $format) {
+    $ligne_semaine = function ($cle, $min, $theo, $jours) use ($out, $sep, $format, $tranches) {
         $fin   = date('Y-m-d', strtotime('sunday this week', strtotime($cle)));
         $ecart = $min - $theo;
+        // Les tranches de cette semaine, dans la colonne du statut, libre sur
+        // une ligne de sous-total. Le texte vient de la bibliothèque : il dit
+        // « tranches portées sur décembre 2026 » quand la semaine est à cheval
+        // et rattachée à l'autre mois.
+        $tr_sem = isset($tranches['semaines'][$cle]['court']) ? $tranches['semaines'][$cle]['court'] : '';
         fputcsv($out, [
             'Semaine',
             'du ' . date('d/m/Y', strtotime($cle)) . ' au ' . date('d/m/Y', strtotime($fin)),
@@ -187,7 +205,7 @@ if ($fk_user_seul > 0) {
             dolipointage_format_duree($min,  $format),
             dolipointage_format_duree($theo, $format),
             ($ecart < 0 ? '-' : '+') . dolipointage_format_duree(abs($ecart), $format),
-            '',
+            $tr_sem,
             $min, $theo, $ecart,
         ], $sep);
     };
@@ -265,6 +283,26 @@ if ($fk_user_seul > 0) {
     // un salarié aura travaillé un jour de fermeture.
     //
     // Le module ne majore rien et ne dit pas ce qui est payé. Il montre.
+    // ── LES TRANCHES DU MOIS ────────────────────────────────────────────
+    //
+    // Somme des tranches de chaque semaine civile, et non un découpage du total
+    // du mois : 150 h sur un mois ne sont pas 115 h au-delà de 35.
+    $tr_mois = $tranches['mois'];
+    $tr_lib  = dolipointage_tranches_libelles();
+    foreach (['c25', 's25', 's50'] as $tr_cle) {
+        fputcsv($out, [$tr_lib[$tr_cle], '', '',
+            dolipointage_format_duree((int) $tr_mois[$tr_cle], $format),
+            '', '', '',
+            (int) $tr_mois[$tr_cle], '', '',
+        ], $sep);
+    }
+    // La mention du rattachement, seulement les mois concernés. Dans un CSV
+    // elle occupe une ligne à elle : un commentaire en pied de fichier ne se
+    // lit pas dans un tableur, une ligne au milieu des chiffres se lit.
+    $tr_mention = dolipointage_tranches_mention($tranches);
+    if ($tr_mention !== '') {
+        fputcsv($out, [$tr_mention, '', '', '', '', '', '', '', '', ''], $sep);
+    }
     fputcsv($out, ['Heures fériées chômées PAYÉES', '', '',
         dolipointage_format_duree((int) ($recap['minutes_feries_chomees_payees'] ?? 0), $format),
         '', '', ((int) ($recap['nb_feries_chomes_payes'] ?? 0)) . ' jour(s)',
@@ -323,6 +361,16 @@ foreach ($employees as $emp) {
         if ($j['source'] === 'repli') { $source = 'défaut'; break; }
     }
 
+    // Les tranches de CE salarié, semaine par semaine : la colonne d'un
+    // tableau ne peut pas servir d'unité de calcul. Les journées du mois voisin
+    // reconstituent ses semaines à cheval.
+    $tr_emp = dolipointage_tranches(
+        $recap['days'],
+        $moteur->minutesSemainesACheval($uid, $filter_year, $filter_month,
+            isset($all_events[$uid]) ? $all_events[$uid] : []),
+        sprintf('%04d-%02d', $filter_year, $filter_month)
+    )['mois'];
+
     $lignes[] = [
         trim($emp->firstname . ' ' . $emp->lastname),
         $emp->login,
@@ -335,6 +383,11 @@ foreach ($employees as $emp) {
         $recap['nb_conges'],
         $recap['nb_retards'],
         dolipointage_format_duree($recap['nb_heures_sup'], $format),
+        // Les trois tranches hebdomadaires, cumulées sur le mois pour CE
+        // salarié.
+        dolipointage_format_duree((int) $tr_emp['c25'], $format),
+        dolipointage_format_duree((int) $tr_emp['s25'], $format),
+        dolipointage_format_duree((int) $tr_emp['s50'], $format),
         // Les trois colonnes des jours fériés, dans le même ordre que les
         // lignes du bloc d'un employé seul : chômées payées, chômées non
         // payées, puis travaillées.
@@ -352,6 +405,9 @@ foreach ($employees as $emp) {
     $totaux['theo']      += $recap['total_theorique'];
     $totaux['reel']      += $recap['total_minutes'];
     $totaux['abs']       += $recap['nb_absences'];
+    $totaux['c25'] = ($totaux['c25'] ?? 0) + (int) $tr_emp['c25'];
+    $totaux['s25'] = ($totaux['s25'] ?? 0) + (int) $tr_emp['s25'];
+    $totaux['s50'] = ($totaux['s50'] ?? 0) + (int) $tr_emp['s50'];
     $totaux['fer_paye']  = ($totaux['fer_paye'] ?? 0) + (int) ($recap['minutes_feries_chomees_payees'] ?? 0);
     $totaux['fer_npaye'] = ($totaux['fer_npaye'] ?? 0) + (int) ($recap['minutes_feries_chomees_non_payees'] ?? 0);
     $totaux['fer_trav']  = ($totaux['fer_trav'] ?? 0) + (int) ($recap['minutes_feries_travaillees'] ?? 0);
@@ -363,7 +419,9 @@ foreach ($employees as $emp) {
 fputcsv($out, [
     'Employé', 'Login', 'Jours planifiés', 'Source du théorique',
     'Heures théoriques' . $unite, 'Heures réalisées' . $unite, 'Solde' . $unite,
-    'Absences', 'Jours de congé', 'Retards', 'Dépassements cumulés' . $unite,
+    'Absences', 'Jours de congé', 'Retards', 'Dépassements au planning' . $unite,
+    'Contractuelles 35-39h +25%' . $unite, 'Supp. 39-43h +25%' . $unite,
+    'Supp. au-dela de 43h +50%' . $unite,
     'Fériés chômés payés' . $unite, 'Fériés chômés non payés' . $unite,
     'Fériés travaillés' . $unite,
     'Théorique (min)', 'Réalisé (min)', 'Solde (min)',
@@ -379,6 +437,9 @@ fputcsv($out, [
     ($solde_total < 0 ? '-' : '+') . dolipointage_format_duree(abs($solde_total), $format),
     $totaux['abs'], $totaux['conges'], $totaux['ret'],
     dolipointage_format_duree($totaux['sup'], $format),
+    dolipointage_format_duree((int) ($totaux['c25'] ?? 0), $format),
+    dolipointage_format_duree((int) ($totaux['s25'] ?? 0), $format),
+    dolipointage_format_duree((int) ($totaux['s50'] ?? 0), $format),
     dolipointage_format_duree((int) ($totaux['fer_paye'] ?? 0), $format),
     dolipointage_format_duree((int) ($totaux['fer_npaye'] ?? 0), $format),
     dolipointage_format_duree((int) ($totaux['fer_trav'] ?? 0), $format),

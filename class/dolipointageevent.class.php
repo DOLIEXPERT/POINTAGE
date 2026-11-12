@@ -1709,6 +1709,55 @@ class DolipointageEvent
         ];
     }
 
+    /**
+     * Les heures travaillées des journées du MOIS VOISIN qui appartiennent aux
+     * semaines à cheval de ce mois-ci.
+     *
+     * POURQUOI CETTE MÉTHODE EXISTE. Les tranches hebdomadaires se calculent
+     * sur la semaine civile ENTIÈRE. Un total d'heures reste juste quand on le
+     * coupe en deux mois ; une tranche, non : novembre 2026 finit un lundi, et
+     * les tranches de la semaine du 30/11 au 06/12 calculées sur ce seul lundi
+     * valent zéro — tandis que décembre les calculerait sur cinq jours. Des
+     * heures supplémentaires disparaîtraient des deux documents.
+     *
+     * Au plus douze journées : six avant le premier du mois, six après le
+     * dernier. Les événements sont fournis par l'appelant, qui a élargi sa
+     * requête de sept jours de chaque côté — sinon chaque journée interroge.
+     *
+     * @param  int   $fk_user
+     * @param  int   $year
+     * @param  int   $month
+     * @param  array $events_by_day Par date 'Y-m-d', ou null
+     * @return array                [ 'Y-m-d' => minutes travaillées ]
+     */
+    public function minutesSemainesACheval($fk_user, $year, $month, $events_by_day = null)
+    {
+        $premier = sprintf('%04d-%02d-01', $year, $month);
+        $dernier = date('Y-m-t', strtotime($premier));
+
+        $lundi_av = date('Y-m-d', strtotime('monday this week', strtotime($premier)));
+        $dim_ap   = date('Y-m-d', strtotime('sunday this week', strtotime($dernier)));
+
+        $dates = [];
+        for ($d = $lundi_av; $d < $premier; $d = date('Y-m-d', strtotime($d . ' +1 day'))) {
+            $dates[] = $d;
+        }
+        for ($d = date('Y-m-d', strtotime($dernier . ' +1 day')); $d <= $dim_ap; $d = date('Y-m-d', strtotime($d . ' +1 day'))) {
+            $dates[] = $d;
+        }
+
+        $out = [];
+        foreach ($dates as $d) {
+            $evs = ($events_by_day === null)
+                ? null
+                : (isset($events_by_day[$d]) ? $events_by_day[$d] : []);
+            $calc    = $this->getJourneeCalcul($fk_user, $d, $evs);
+            $out[$d] = (int) $calc['travaille'];
+        }
+
+        return $out;
+    }
+
     // ─────────────────────────────────────────────────────────────────
     // PLANNING PRÉVISIONNEL — nouvel entonnoir du moteur
     //

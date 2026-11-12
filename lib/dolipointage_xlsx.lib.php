@@ -314,7 +314,8 @@ function dpx_feuille_synthese($ws, array $d, array $c)
     // Données
     $r   = 7;
     $tot = ['jp' => 0, 'theo' => 0, 'reel' => 0, 'abs' => 0, 'cong' => 0, 'ret' => 0, 'sup' => 0,
-            'fer_paye' => 0, 'fer_npaye' => 0, 'fer_trav' => 0];
+            'fer_paye' => 0, 'fer_npaye' => 0, 'fer_trav' => 0,
+            'c25' => 0, 's25' => 0, 's50' => 0];
     $defaut_present = false;
 
     foreach ($d['employes'] as $i => $e) {
@@ -355,6 +356,13 @@ function dpx_feuille_synthese($ws, array $d, array $c)
         $tot['reel'] += $reel;
         $tot['abs']  += (int) $rc['nb_absences'];
         $tot['cong'] += (int) $rc['nb_conges'];
+        // Les tranches arrivent calculées par salarié, semaine par semaine.
+        // Les refaire ici sur le total de la colonne donnerait un résultat sans
+        // aucun sens : la semaine est l'unité légale, jamais le mois.
+        $tr_e = $e['tranches']['mois'] ?? [];
+        $tot['c25'] += (int) ($tr_e['c25'] ?? 0);
+        $tot['s25'] += (int) ($tr_e['s25'] ?? 0);
+        $tot['s50'] += (int) ($tr_e['s50'] ?? 0);
         $tot['fer_paye']  += (int) ($rc['minutes_feries_chomees_payees'] ?? 0);
         $tot['fer_npaye'] += (int) ($rc['minutes_feries_chomees_non_payees'] ?? 0);
         $tot['fer_trav']  += (int) ($rc['minutes_feries_travaillees'] ?? 0);
@@ -392,11 +400,17 @@ function dpx_feuille_synthese($ws, array $d, array $c)
     //
     // Elles paraissent même à zéro. Le module ne majore rien et ne décide pas
     // de ce qui est payé : il note ce que l'atelier déclare et le rend visible.
-    $rf = $r + 1;
+    $rf     = $r + 1;
+    $tr_lib = $d['tr_libelles'] ?? ['c25' => 'dont 35→39 h', 's25' => 'dont 39→43 h', 's50' => 'dont au-delà de 43 h'];
     foreach ([
         ['Heures fériées chômées PAYÉES',     (int) $tot['fer_paye']],
         ['Heures fériées chômées NON PAYÉES', (int) $tot['fer_npaye']],
         ['Heures fériées travaillées',        (int) $tot['fer_trav']],
+        // Les trois tranches, SOUS les lignes des fériés : ne pas déplacer ce
+        // qui a été recetté le 12/11 épargne une relecture complète.
+        [$tr_lib['c25'], (int) $tot['c25']],
+        [$tr_lib['s25'], (int) $tot['s25']],
+        [$tr_lib['s50'], (int) $tot['s50']],
     ] as $lf) {
         $ws->setCellValue('A' . $rf, $lf[0]);
         $ws->mergeCells('A' . $rf . ':C' . $rf);
@@ -548,9 +562,18 @@ function dpx_feuille_employe($ws, array $e, array $d, array $c)
     $s_reel  = 0;
     $s_jours = 0;
 
-    $clore = function ($lundi, $theo, $reel, $jours) use ($ws, &$r, $c) {
+    // Les tranches de chaque semaine, déjà calculées par l'appelant.
+    $tr_sem_tout = $e['tranches']['semaines'] ?? [];
+
+    $clore = function ($lundi, $theo, $reel, $jours) use ($ws, &$r, $c, $tr_sem_tout) {
         $dim   = date('Y-m-d', strtotime($lundi . ' +6 days'));
         $ecart = $reel - $theo;
+        // La colonne Statut est libre sur une ligne de sous-total : elle porte
+        // les tranches de CETTE semaine, à côté de ses propres heures.
+        $tr_txt = $tr_sem_tout[$lundi]['court'] ?? '';
+        if ($tr_txt !== '') {
+            $ws->setCellValueExplicit('K' . $r, $tr_txt, DataType::TYPE_STRING);
+        }
         $lib   = 'Semaine ' . (int) date('W', strtotime($lundi))
                . ' · du ' . date('d/m', strtotime($lundi)) . ' au ' . date('d/m', strtotime($dim))
                . ($jours < 7 ? '  (' . $jours . ' j. sur ce mois)' : '');
@@ -687,11 +710,19 @@ function dpx_feuille_employe($ws, array $e, array $d, array $c)
     // Les trois paraissent même à zéro, et dans le même ordre que sur la
     // Synthèse, le CSV et le récapitulatif imprimé : une seule convention sur
     // les quatre documents.
-    $rf = $der + 1;
+    $rf      = $der + 1;
+    $tr_mois = $e['tranches']['mois'] ?? ['c25' => 0, 's25' => 0, 's50' => 0];
+    $tr_lib  = $d['tr_libelles'] ?? ['c25' => 'dont 35→39 h', 's25' => 'dont 39→43 h', 's50' => 'dont au-delà de 43 h'];
     foreach ([
         ['dont fériés chômés PAYÉS',     (int) ($rc['minutes_feries_chomees_payees'] ?? 0)],
         ['dont fériés chômés NON PAYÉS', (int) ($rc['minutes_feries_chomees_non_payees'] ?? 0)],
         ['dont fériés travaillés',       (int) ($rc['minutes_feries_travaillees'] ?? 0)],
+        // Les tranches du mois : la somme de celles des semaines ci-dessus.
+        // Elles décomposent le RÉALISÉ de la ligne TOTAL, pas le prévu — d'où
+        // « dont », qui dit qu'elles y sont déjà et ne s'y ajoutent pas.
+        [$tr_lib['c25'], (int) $tr_mois['c25']],
+        [$tr_lib['s25'], (int) $tr_mois['s25']],
+        [$tr_lib['s50'], (int) $tr_mois['s50']],
     ] as $lf) {
         $ws->setCellValue('A' . $rf, $lf[0]);
         $ws->mergeCells('A' . $rf . ':D' . $rf);
@@ -725,10 +756,13 @@ function dpx_feuille_employe($ws, array $e, array $d, array $c)
     }
     dpx_style($ws, 'J8:J' . $der, ['borders' => ['right' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => $c['gris_bord']]]]]);
 
-    // Légende — sous les trois lignes des jours fériés, et non collée au TOTAL.
-    $n = $der + 5;
+    // Légende — sous les six lignes « dont », et non collée au TOTAL.
+    $n = $der + 8;
     $ws->setCellValue('A' . $n, 'Prévu : n\'est compté que ce qui entre dans le total du mois (ni les congés pris, ni les jours fériés chômés, ni les journées à venir). '
-        . 'Écart = réalisé − prévu, absences comprises : la somme des jours fait la semaine, celle des semaines fait le mois.');
+        . 'Écart = réalisé − prévu, absences comprises : la somme des jours fait la semaine, celle des semaines fait le mois. '
+        . 'Les tranches se calculent sur la semaine civile entière — journées du mois voisin comprises — sur les heures '
+        . 'réellement travaillées, puis s\'additionnent ; le module ne calcule aucun montant.'
+        . (($d['tr_mention'] ?? '') !== '' ? ' ' . $d['tr_mention'] : ''));
     $ws->mergeCells('A' . $n . ':K' . $n);
     dpx_style($ws, 'A' . $n, ['font' => ['italic' => true, 'size' => 9, 'color' => ['rgb' => $c['gris_texte']]],
                               'alignment' => ['wrapText' => true, 'vertical' => Alignment::VERTICAL_TOP]]);

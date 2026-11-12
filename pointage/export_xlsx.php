@@ -94,7 +94,11 @@ $sql_ev = "SELECT e.fk_user, e.type_pointage, e.section,"
     . " e.pointage_dt, e.is_anomaly, e.anomaly_type, e.corrected"
     . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
     . " WHERE e.entity = " . (int) $conf->entity
-    . " AND DATE(e.pointage_dt) BETWEEN '" . $db->escape($date_start) . "' AND '" . $db->escape($date_end) . "'"
+    // Sept jours de plus de chaque côté : les semaines à cheval ont besoin des
+    // pointages du mois voisin pour que leurs tranches soient calculées sur la
+    // semaine entière.
+    . " AND DATE(e.pointage_dt) BETWEEN '" . $db->escape(date('Y-m-d', strtotime($date_start . ' -7 days'))) . "'"
+    . " AND '" . $db->escape(date('Y-m-d', strtotime($date_end . ' +7 days'))) . "'"
     . " AND e.corrected = 0"
     . " AND e.deleted = 0"
     . ($fk_user_seul > 0 ? " AND e.fk_user = " . $fk_user_seul : "")
@@ -120,6 +124,9 @@ $donnees = [
     'periode'   => $mois_fr[$filter_month] . ' ' . $filter_year,
     'genere_le' => dol_print_date(dol_now(), 'dayhour', 'tzuser'),
     'employes'  => [],
+    // Les libellés des tranches, écrits une seule fois dans la bibliothèque du
+    // module : les quatre documents disent les mêmes mots, au caractère près.
+    'tr_libelles' => dolipointage_tranches_libelles(),
 ];
 
 foreach ($employees as $emp) {
@@ -149,13 +156,29 @@ foreach ($employees as $emp) {
         $statuts[$ymd] = $statut;
     }
 
+    $tranches_emp = dolipointage_tranches(
+        $recap['days'],
+        $moteur->minutesSemainesACheval($uid, $filter_year, $filter_month,
+            isset($all_events[$uid]) ? $all_events[$uid] : []),
+        sprintf('%04d-%02d', $filter_year, $filter_month)
+    );
+
     $donnees['employes'][] = [
         'nom'     => trim($emp->firstname . ' ' . $emp->lastname),
         'login'   => $emp->login,
         'source'  => $source,
         'recap'   => $recap,
         'statuts' => $statuts,
+        // LES TRANCHES SONT CALCULÉES ICI, et non dans le classeur : ce
+        // fichier-là ne connaît pas Dolibarr et ne calcule aucune heure. Il
+        // reçoit, il met en page. Même découpage que pour les statuts
+        // ci-dessus, et pour la même raison.
+        'tranches' => $tranches_emp,
     ];
+
+    // La mention du rattachement ne dépend que du calendrier, pas du salarié :
+    // elle est donc la même pour tous, et le classeur la lit une seule fois.
+    $donnees['tr_mention'] = dolipointage_tranches_mention($tranches_emp);
 }
 
 // ─────────────────────────────────────────────────────────────────────

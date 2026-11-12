@@ -211,6 +211,12 @@ print <<<CSS
 .pl-table td{padding:4px;vertical-align:middle;border-right:0.5px solid #f3f4f6}
 .pl-table td:last-child{border-right:none}
 .pl-table td.emp-col{padding:10px 14px;font-size:13px;font-weight:500;color:#111;border-left:3px solid #1B3A6B;border-right:1px solid #e5e7eb}
+/* La colonne de la semaine : une seule par ligne, elle doit se distinguer des
+   sept cases de jour sans les ecraser. */
+.pl-table th.pl-sem-col{background:#142d54;min-width:104px}
+.pl-table td.pl-sem-col{background:#f8fafc;border-left:1px solid #e5e7eb;text-align:center;padding:8px 6px}
+.pl-sem-val{font-size:13px;font-weight:600;color:#111}
+.pl-sem-tr{font-size:9px;color:#1d4ed8;margin-top:2px;line-height:1.3}
 .pl-cell{border-radius:6px;padding:7px 4px;text-align:center;cursor:default;min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
 .pl-cell.clickable{cursor:pointer}
 .pl-cell.clickable:hover{opacity:.85}
@@ -755,6 +761,11 @@ foreach ($days as $day) {
     }
     print '</th>';
 }
+// LA COLONNE DE LA SEMAINE — et c'est la seule vue du module où la tranche est
+// EXACTEMENT juste : la grille affiche une semaine civile entière, du lundi au
+// dimanche. Sur un document mensuel, une semaine à cheval sur deux mois ne
+// montre que ses journées du mois.
+print '<th class="pl-sem-col">Semaine</th>';
 print '</tr></thead><tbody>';
 
 foreach ($employees as $emp) {
@@ -819,6 +830,7 @@ foreach ($employees as $emp) {
     print '</div>';
     print '</td>';
 
+    $sem_min_emp = 0;   // heures réellement travaillées par CE salarié
     foreach ($days as $day) {
         $ymd        = $day['ymd'];
         $j          = $grille[$uid][$ymd];
@@ -960,7 +972,21 @@ foreach ($employees as $emp) {
 
         print '</div>';
         print '</td>';
+
+        // Même règle que les indicateurs du bas : une journée à venir n'entre
+        // dans aucun cumul.
+        if (!$futur) { $sem_min_emp += (int) $j['travaille']; }
     }
+
+    // La cellule de la semaine : les heures, puis les tranches si elles
+    // existent. Le taux est rappelé par la légende, pas répété treize fois.
+    $tr_emp_txt = dolipointage_tranches_court(dolipointage_tranches_hebdo($sem_min_emp));
+    print '<td class="pl-sem-col">';
+    print '<div class="pl-sem-val">' . dol_escape_htmltag(dolipointage_format_duration($sem_min_emp)) . '</div>';
+    if ($tr_emp_txt !== '') {
+        print '<div class="pl-sem-tr">' . dol_escape_htmltag($tr_emp_txt) . '</div>';
+    }
+    print '</td>';
 
     print '</tr>';
 }

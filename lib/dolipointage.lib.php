@@ -1580,6 +1580,295 @@ function dolipointage_jour_ferie($date)
     return isset(dolipointage_feries_annee($db, (int) substr($date, 0, 4))[$date]);
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// LES TRANCHES HEBDOMADAIRES — RÉUNION DU 11/09/2026
+// ─────────────────────────────────────────────────────────────────────
+//
+// LA RÈGLE, telle qu'écrite au compte rendu de la réunion entre Romain SAGNE
+// et Christophe DUCROS : « 35h, au dessus jusqu'à 39h = heures contractuelles
+// (+25%), de 39 à 43 heures supp (+25%) et au dessus de 43 heures supp
+// majorées (+50%) ».
+//
+// LA BASE EST 35 H POUR TOUT LE MONDE, quel que soit le planning. Un salarié
+// dont la semaine prévue fait 21 h n'atteint jamais la première tranche : ce
+// n'est pas un oubli, c'est la règle.
+//
+// LA PÉRIODE EST LA SEMAINE CIVILE, du lundi au dimanche — réponse de
+// Christophe du 22/09/2026. Les tranches se calculent SEMAINE PAR SEMAINE,
+// puis s'additionnent. Les calculer sur le total du mois donnerait n'importe
+// quoi : 150 h sur un mois ne sont pas 115 h au-delà de 35.
+//
+// CE QUE LE MODULE NE FAIT PAS. Il ne connaît aucun salaire et ne calcule
+// aucun montant. Il compte les heures, les range par tranche, et affiche le
+// taux à côté. Le comptable applique. Même ligne que pour les jours fériés.
+//
+// LA BASE DE COMPTAGE EST LE TRAVAIL RÉEL. Un congé, une maladie, un férié
+// chômé ne remplissent pas ces tranches : c'est la règle légale, et c'est
+// cohérent avec le correctif des fériés du 12/11/2026, où ces heures ont leur
+// propre compteur, hors du réalisé.
+
+if (!defined('DOLIPOINTAGE_HEBDO_BASE')) {
+    define('DOLIPOINTAGE_HEBDO_BASE', 35 * 60);   // 35 h — fin des heures normales
+    define('DOLIPOINTAGE_HEBDO_C25',  39 * 60);   // 39 h — fin des contractuelles
+    define('DOLIPOINTAGE_HEBDO_S25',  43 * 60);   // 43 h — fin des sup. à +25 %
+}
+
+/**
+ * Les quatre tranches d'UNE semaine, en minutes.
+ *
+ * @param  int $minutes Heures réellement travaillées dans la semaine civile
+ * @return array        base, c25, s25, s50 — leur somme vaut toujours $minutes
+ */
+function dolipointage_tranches_hebdo($minutes)
+{
+    $m = max(0, (int) $minutes);
+
+    $base = min($m, DOLIPOINTAGE_HEBDO_BASE);
+    $c25  = min(max(0, $m - DOLIPOINTAGE_HEBDO_BASE), DOLIPOINTAGE_HEBDO_C25 - DOLIPOINTAGE_HEBDO_BASE);
+    $s25  = min(max(0, $m - DOLIPOINTAGE_HEBDO_C25),  DOLIPOINTAGE_HEBDO_S25 - DOLIPOINTAGE_HEBDO_C25);
+    $s50  = max(0, $m - DOLIPOINTAGE_HEBDO_S25);
+
+    // L'INVARIANT EST DANS LE CODE, et pas seulement dans la recette : les
+    // quatre tranches découpent la semaine sans en perdre ni en inventer une
+    // minute. Si cette somme cessait d'être vraie, tous les totaux mentiraient.
+    return [
+        'minutes' => $m,
+        'base'    => $base,
+        'c25'     => $c25,
+        's25'     => $s25,
+        's50'     => $s50,
+    ];
+}
+
+/**
+ * Les tranches de chaque semaine civile d'un mois, et leur cumul.
+ *
+ * UNE SEULE SOURCE POUR LES QUATRE DOCUMENTS. Le récapitulatif imprimé, le
+ * CSV, le classeur et le calendrier groupaient déjà les journées par semaine,
+ * chacun à sa façon. Trois copies d'une même règle, c'est exactement ce qui a
+ * produit le défaut du 12/11/2026 sur les jours fériés.
+ *
+ * CE QUI N'ENTRE PAS DANS LE COMPTE : les journées à venir et les journées
+ * hors suivi — les mêmes que getRecapMensuel() exclut de son réalisé. Les
+ * tranches découpent donc exactement le réalisé affiché à côté d'elles.
+ *
+ * SEMAINE À CHEVAL SUR DEUX MOIS — LE POINT DÉLICAT DE TOUT LE LOT.
+ *
+ * Un total d'heures reste juste quand on le coupe en deux mois ; une tranche,
+ * non. Novembre 2026 finit un lundi : les tranches de la semaine du 30/11 au
+ * 06/12 calculées sur ce seul lundi valent zéro, et décembre les calculerait
+ * sur ses cinq jours. Des heures supplémentaires disparaîtraient des DEUX
+ * documents — pas mal affichées : absentes d'un document qui sert à payer.
+ *
+ * DONC : la tranche est calculée sur la semaine ENTIÈRE, les journées du mois
+ * voisin comprises ($complement), et la semaine est RATTACHÉE AU MOIS QUI
+ * CONTIENT SON JEUDI. Ses tranches ne figurent que sur ce mois.
+ *
+ * POURQUOI LE JEUDI, et non une note « ne payez qu'une fois ». D'abord parce
+ * qu'une mention qui demande au comptable de se souvenir, sur deux documents
+ * générés à un mois d'intervalle, ne protège personne. Ensuite parce que le
+ * jeudi est le jour de la majorité : il est toujours dans le mois qui porte au
+ * moins quatre des sept jours. Enfin parce que c'est DÉJÀ la convention du
+ * module — la norme ISO 8601 numérote les semaines par leur jeudi, et ces
+ * documents affichent « Semaine 46 ».
+ *
+ * LES HEURES, ELLES, NE CHANGENT PAS DE MOIS : chaque document compte les
+ * siennes. Seule la TRANCHE est rattachée.
+ *
+ * @param  array  $days       Le tableau 'days' de getRecapMensuel()
+ * @param  array  $complement ['Y-m-d' => minutes] des journées du mois voisin,
+ *                            par DolipointageEvent::minutesSemainesACheval()
+ * @param  string $periode    'Y-m' du mois traité ; déduit des journées sinon
+ * @return array              ['semaines' => [...], 'mois' => tranches, 'cheval' => [...]]
+ */
+function dolipointage_tranches(array $days, array $complement = [], $periode = null)
+{
+    if ($periode === null) {
+        foreach ($days as $ymd => $j) { $periode = substr($ymd, 0, 7); break; }
+    }
+
+    $par_semaine = [];
+
+    $ajouter = function (&$tab, $ymd, $minutes, $du_mois) {
+        $lundi = date('Y-m-d', strtotime('monday this week', strtotime($ymd)));
+        if (!isset($tab[$lundi])) {
+            $tab[$lundi] = ['minutes' => 0, 'jours' => 0, 'minutes_mois' => 0];
+        }
+        $tab[$lundi]['minutes'] += (int) $minutes;
+        if ($du_mois) {
+            $tab[$lundi]['minutes_mois'] += (int) $minutes;
+            $tab[$lundi]['jours']++;
+        }
+    };
+
+    foreach ($days as $ymd => $j) {
+        if (!empty($j['futur']) || (isset($j['statut']) && $j['statut'] === 'hors_suivi')) {
+            continue;
+        }
+        $ajouter($par_semaine, $ymd, $j['minutes'], true);
+    }
+
+    // Les journées du mois voisin. Elles ne créent pas de semaine à elles
+    // seules : une semaine entièrement hors du mois n'a rien à faire ici, et
+    // c'est le mois voisin qui la portera.
+    foreach ($complement as $ymd => $min) {
+        $lundi = date('Y-m-d', strtotime('monday this week', strtotime($ymd)));
+        if (isset($par_semaine[$lundi])) {
+            $ajouter($par_semaine, $ymd, $min, false);
+        }
+    }
+
+    // Les semaines dans l'ordre : un tableau construit au fil des journées
+    // suit l'ordre des journées, mais un appelant qui filtrerait autrement
+    // n'aurait aucune raison de le garantir.
+    ksort($par_semaine);
+
+    $semaines = [];
+    $cheval   = [];
+    $mois     = ['minutes' => 0, 'base' => 0, 'c25' => 0, 's25' => 0, 's50' => 0];
+
+    foreach ($par_semaine as $lundi => $sem) {
+        $dimanche = date('Y-m-d', strtotime($lundi . ' +6 days'));
+        $jeudi    = date('Y-m-d', strtotime($lundi . ' +3 days'));
+
+        $a_cheval = (substr($lundi, 0, 7) !== $periode) || (substr($dimanche, 0, 7) !== $periode);
+        $porte_par = substr($jeudi, 0, 7);
+        $a_moi     = ($porte_par === $periode);
+
+        $t = dolipointage_tranches_hebdo($sem['minutes']);
+        $t['jours']        = $sem['jours'];
+        $t['minutes_mois'] = $sem['minutes_mois'];
+        $t['a_cheval']     = $a_cheval;
+        $t['a_moi']        = $a_moi;
+        $t['porte_par']    = $porte_par;
+        $t['debut']        = $lundi;
+        $t['fin']          = $dimanche;
+
+        // LE TEXTE DE LA LIGNE DE SEMAINE, écrit ici et nulle part ailleurs :
+        // c'est lui qui empêche le double paiement, et quatre formulations
+        // différentes dans quatre documents seraient quatre occasions de se
+        // tromper.
+        // UNE SEMAINE À CHEVAL SANS AUCUNE HEURE NE DIT RIEN. Novembre 2026
+        // commence un dimanche : sans ce test, le document annoncerait un
+        // rattachement pour une semaine où personne n'a travaillé. Une mise en
+        // garde qui paraît sans objet cesse d'être lue.
+        if ($a_cheval && $t['minutes'] == 0) {
+            $t['court'] = '';
+        } elseif ($a_cheval && !$a_moi) {
+            $t['court'] = 'tranches portées sur ' . dolipointage_mois_libelle($porte_par);
+        } elseif ($a_cheval) {
+            $bouts = 'semaine entière : ' . dolipointage_format_duration($t['minutes']);
+            $tr    = dolipointage_tranches_court($t);
+            $t['court'] = $tr === '' ? $bouts : $bouts . ' · ' . $tr;
+        } else {
+            $t['court'] = dolipointage_tranches_court($t);
+        }
+
+        if ($a_cheval && $t['minutes'] > 0) {
+            $cheval[$lundi] = $t;
+        }
+
+        $semaines[$lundi] = $t;
+
+        // SEULES LES SEMAINES RATTACHÉES À CE MOIS entrent dans son cumul.
+        // C'est tout le mécanisme : les tranches d'une semaine à cheval sont
+        // comptées une fois, sur un seul des deux documents.
+        if ($a_moi) {
+            foreach (['minutes', 'base', 'c25', 's25', 's50'] as $cle) {
+                $mois[$cle] += $t[$cle];
+            }
+        }
+    }
+
+    return ['semaines' => $semaines, 'mois' => $mois, 'cheval' => $cheval, 'periode' => $periode];
+}
+
+/**
+ * La phrase du bloc de synthèse, quand le mois porte une semaine à cheval.
+ *
+ * C'EST LA MENTION QUI EMPÊCHE LE DOUBLE PAIEMENT. Elle nomme la règle, elle
+ * nomme la semaine, et elle dit où ses tranches figurent. Vide s'il n'y a
+ * aucune semaine à cheval : une mise en garde affichée tous les mois cesse
+ * d'être lue le troisième mois.
+ *
+ * @param  array $tranches Retour de dolipointage_tranches()
+ * @return string          Phrase, ou chaîne vide
+ */
+function dolipointage_tranches_mention($tranches)
+{
+    if (empty($tranches['cheval'])) {
+        return '';
+    }
+
+    $phrases = [];
+    foreach ($tranches['cheval'] as $t) {
+        $phrases[] = 'Semaine du ' . date('d/m', strtotime($t['debut']))
+            . ' au ' . date('d/m', strtotime($t['fin']))
+            . ' → rattachée à ' . dolipointage_mois_libelle($t['porte_par'])
+            . ($t['a_moi'] ? ', ce mois-ci' : '');
+    }
+
+    return 'Une semaine à cheval sur deux mois est rattachée au mois qui contient'
+        . ' son jeudi, et ses tranches ne figurent que sur le récapitulatif de ce'
+        . ' mois : elles ne doivent être payées qu\'une fois. '
+        . implode('. ', $phrases) . '.';
+}
+
+/**
+ * « décembre 2026 » depuis « 2026-12 ».
+ *
+ * Chaque page du module portait sa propre liste de mois. Celle-ci sert aux
+ * mentions des tranches, qui doivent être identiques sur les quatre documents.
+ *
+ * @param  string $ym 'Y-m'
+ * @return string
+ */
+function dolipointage_mois_libelle($ym)
+{
+    $noms = ['', 'janvier', 'février', 'mars', 'avril', 'mai', 'juin',
+             'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+    $m = (int) substr((string) $ym, 5, 2);
+
+    return ($m >= 1 && $m <= 12) ? $noms[$m] . ' ' . substr((string) $ym, 0, 4) : (string) $ym;
+}
+
+/**
+ * Les libellés des trois tranches, écrits une seule fois.
+ *
+ * Quatre documents qui diraient la même chose avec quatre formulations
+ * différentes obligeraient le lecteur à vérifier qu'il s'agit bien de la même
+ * tranche. Les mots du compte rendu de réunion, et rien d'autre.
+ *
+ * @return array c25, s25, s50
+ */
+function dolipointage_tranches_libelles()
+{
+    return [
+        'c25' => 'dont contractuelles 35→39 h (+25 %)',
+        's25' => 'dont supplémentaires 39→43 h (+25 %)',
+        's50' => 'dont supplémentaires au-delà de 43 h (+50 %)',
+    ];
+}
+
+/**
+ * Les tranches d'une semaine en une ligne courte, pour une cellule étroite.
+ *
+ * Vide quand la semaine ne dépasse pas 35 h : une mention « 0 · 0 · 0 » sur
+ * toutes les semaines ordinaires ferait disparaître celles qui comptent.
+ *
+ * @param  array $t Retour de dolipointage_tranches_hebdo()
+ * @return string
+ */
+function dolipointage_tranches_court(array $t)
+{
+    $bouts = [];
+    if (!empty($t['c25'])) { $bouts[] = '35→39 : ' . dolipointage_format_duration($t['c25']); }
+    if (!empty($t['s25'])) { $bouts[] = '39→43 : ' . dolipointage_format_duration($t['s25']); }
+    if (!empty($t['s50'])) { $bouts[] = '> 43 : '  . dolipointage_format_duration($t['s50']); }
+
+    return implode(' · ', $bouts);
+}
+
 /**
  * Le dossier personnel du compte d'hébergement, déduit de la racine Dolibarr :
  * …/public_html/gestion → /home/garagecmservices.
