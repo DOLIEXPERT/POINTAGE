@@ -159,6 +159,13 @@ $total_solde = $total_min - $total_theo;
 // lecteur qui connaît le planning (35 h/semaine) ne comprend pas pourquoi le
 // théorique du mois n'est que de 124 h.
 $total_conge_min = isset($recap['minutes_conges']) ? (int) $recap['minutes_conges'] : 0;
+// Jours fériés : deux mesures distinctes. Les heures chômées justifient le
+// maintien de salaire d'une journée où l'atelier était fermé ; les heures
+// travaillées un jour de fermeture sont celles que le comptable aura à
+// traiter. Le module ne les majore pas et ne dit pas si elles sont payées.
+$total_ferie_paye_min    = isset($recap['minutes_feries_chomees_payees']) ? (int) $recap['minutes_feries_chomees_payees'] : 0;
+$total_ferie_npaye_min   = isset($recap['minutes_feries_chomees_non_payees']) ? (int) $recap['minutes_feries_chomees_non_payees'] : 0;
+$total_ferie_trav_min  = isset($recap['minutes_feries_travaillees']) ? (int) $recap['minutes_feries_travaillees'] : 0;
 $mention_conges  = ($total_conge_min > 0)
     ? ' (hors ' . dolipointage_format_duration($total_conge_min) . ' de congés)'
     : '';
@@ -262,6 +269,11 @@ tr.absent  td{background:#fff0f0;color:#c0392b}
 /* Congé validé : violet, comme dans la vue hebdomadaire. Ni faute (rouge),
    ni journée travaillée (blanc). */
 tr.conge   td{background:#faf5ff;color:#7e22ce}
+/* Jour férié chômé : bleu, à lui seul. Ni le gris du repos — le repos
+   hebdomadaire relève d'un autre régime —, ni le rouge de l'absence. Ce
+   document sert à justifier un maintien de salaire. */
+tr.ferie   td{background:#eff6ff;color:#1d4ed8}
+.summary-box.s-ferie .val{color:#1d4ed8}
 /* Fond ambré pour situer la journée, mais le texte reste lisible : seule
    l'heure réellement en retard est mise en évidence, par .h-retard. */
 tr.retard  td{background:#fff8e1}
@@ -441,6 +453,11 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             elseif (!$jr['planifie'] && $jr['minutes'] == 0) $tr_class = 'weekend';
             elseif ($jr['futur'])                        $tr_class = 'futur';
             elseif ($jr['statut']==='conge')             $tr_class = 'conge';
+            // Un jour férié chômé n'est ni un congé ni une absence : il a sa
+            // propre couleur, parce qu'il a son propre régime.
+            elseif ($jr['statut']==='ferie_chome')       $tr_class = 'ferie';
+            elseif ($jr['statut']==='ferie_travaille')   $tr_class = 'present';
+            elseif ($jr['statut']==='solidarite')        $tr_class = 'present';
             elseif ($jr['statut']==='absent')            $tr_class = 'absent';
             elseif ($jr['statut']==='retard')            $tr_class = 'retard';
 
@@ -454,6 +471,9 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             // rendait indiscernables.
             elseif ($jr['futur'])                        $statut_label = 'À venir';
             elseif ($jr['statut']==='conge')             $statut_label = 'Congé' . ($jr['conge'] && $jr['conge'] !== 'CP' ? ' (' . $jr['conge'] . ')' : '');
+            elseif ($jr['statut']==='ferie_chome')       $statut_label = 'Férié chômé' . (empty($jr['ferie_paye']) ? ' (non payé)' : '');
+            elseif ($jr['statut']==='ferie_travaille')   $statut_label = 'Férié travaillé';
+            elseif ($jr['statut']==='solidarite')        $statut_label = 'Journée de solidarité';
             elseif ($jr['statut']==='absent')            $statut_label = 'Absent';
             // Le fond ambré ne colore plus le texte : le statut porte sa couleur.
             elseif ($jr['statut']==='retard')            $statut_label = '<span class="h-retard">⚠ Retard</span>';
@@ -562,6 +582,30 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
         <div class="summary-box s-conge">
             <div class="val"><?= $total_conge ?></div>
             <div class="lbl">Jour<?= $total_conge>1?'s':'' ?> de congé</div>
+        </div>
+        <?php
+        // DEUX LIGNES, PARCE QUE CE SONT DEUX CHOSES. Le maintien de salaire
+        // n'est pas automatique : il suppose notamment une ancienneté. Le
+        // module ne la vérifie pas — il présente ce que l'atelier a déclaré,
+        // ventilé, pour que le comptable n'ait pas à le redemander.
+        ?>
+        <div class="summary-box s-ferie">
+            <div class="val"><?= dolipointage_format_duration($total_ferie_paye_min) ?></div>
+            <div class="lbl">Heures fériées chômées payées</div>
+        </div>
+        <div class="summary-box s-ferie">
+            <div class="val"><?= dolipointage_format_duration($total_ferie_npaye_min) ?></div>
+            <div class="lbl">Heures fériées chômées non payées</div>
+        </div>
+        <?php
+        // AFFICHÉE MÊME À ZÉRO, et c'est délibéré : une ligne absente ne se
+        // remarque pas, et c'est celle-là qui appellera un traitement de paie
+        // le jour où un salarié aura travaillé un jour de fermeture. Le module
+        // ne majore rien et ne décide pas de ce qui est payé : il rend visible.
+        ?>
+        <div class="summary-box s-ferie">
+            <div class="val"><?= dolipointage_format_duration($total_ferie_trav_min) ?></div>
+            <div class="lbl">Heures fériées travaillées</div>
         </div>
         <div class="summary-box s-retard">
             <div class="val"><?= $total_ret ?></div>

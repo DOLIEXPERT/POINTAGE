@@ -254,6 +254,30 @@ if ($fk_user_seul > 0) {
 
     $solde = $recap['total_minutes'] - $recap['total_theorique'];
     fputcsv($out, [], $sep);
+    // ── Les deux lignes des jours fériés ────────────────────────────────
+    //
+    // Elles sont SOUS le détail et AVANT le total, là où un comptable les
+    // cherche. Elles paraissent même à zéro : une ligne absente ne se remarque
+    // pas, et c'est la seconde qui appellera un traitement de paie le jour où
+    // un salarié aura travaillé un jour de fermeture.
+    //
+    // Le module ne majore rien et ne dit pas ce qui est payé. Il montre.
+    fputcsv($out, ['Heures fériées chômées PAYÉES', '', '',
+        dolipointage_format_duree((int) ($recap['minutes_feries_chomees_payees'] ?? 0), $format),
+        '', '', ((int) ($recap['nb_feries_chomes_payes'] ?? 0)) . ' jour(s)',
+        (int) ($recap['minutes_feries_chomees_payees'] ?? 0), '', '',
+    ], $sep);
+    fputcsv($out, ['Heures fériées chômées NON PAYÉES', '', '',
+        dolipointage_format_duree((int) ($recap['minutes_feries_chomees_non_payees'] ?? 0), $format),
+        '', '', ((int) ($recap['nb_feries_chomes_non_payes'] ?? 0)) . ' jour(s)',
+        (int) ($recap['minutes_feries_chomees_non_payees'] ?? 0), '', '',
+    ], $sep);
+    fputcsv($out, ['Heures fériées travaillées', '', '',
+        dolipointage_format_duree((int) ($recap['minutes_feries_travaillees'] ?? 0), $format),
+        '', '', '',
+        (int) ($recap['minutes_feries_travaillees'] ?? 0), '', '',
+    ], $sep);
+    fputcsv($out, [], $sep);
     fputcsv($out, [
         'TOTAL', $mois_fr[$filter_month] . ' ' . $filter_year, '',
         dolipointage_format_duree($recap['total_minutes'], $format),
@@ -308,6 +332,12 @@ foreach ($employees as $emp) {
         $recap['nb_conges'],
         $recap['nb_retards'],
         dolipointage_format_duree($recap['nb_heures_sup'], $format),
+        // Les trois colonnes des jours fériés, dans le même ordre que les
+        // lignes du bloc d'un employé seul : chômées payées, chômées non
+        // payées, puis travaillées.
+        dolipointage_format_duree((int) ($recap['minutes_feries_chomees_payees'] ?? 0), $format),
+        dolipointage_format_duree((int) ($recap['minutes_feries_chomees_non_payees'] ?? 0), $format),
+        dolipointage_format_duree((int) ($recap['minutes_feries_travaillees'] ?? 0), $format),
         // Les mêmes valeurs en minutes : un tableur ne sait additionner ni
         // « 6h 42min », ni une colonne de centièmes déjà arrondis.
         $recap['total_theorique'],
@@ -319,6 +349,9 @@ foreach ($employees as $emp) {
     $totaux['theo']      += $recap['total_theorique'];
     $totaux['reel']      += $recap['total_minutes'];
     $totaux['abs']       += $recap['nb_absences'];
+    $totaux['fer_paye']  = ($totaux['fer_paye'] ?? 0) + (int) ($recap['minutes_feries_chomees_payees'] ?? 0);
+    $totaux['fer_npaye'] = ($totaux['fer_npaye'] ?? 0) + (int) ($recap['minutes_feries_chomees_non_payees'] ?? 0);
+    $totaux['fer_trav']  = ($totaux['fer_trav'] ?? 0) + (int) ($recap['minutes_feries_travaillees'] ?? 0);
     $totaux['conges']    += $recap['nb_conges'];
     $totaux['ret']       += $recap['nb_retards'];
     $totaux['sup']       += $recap['nb_heures_sup'];
@@ -328,6 +361,8 @@ fputcsv($out, [
     'Employé', 'Login', 'Jours planifiés', 'Source du théorique',
     'Heures théoriques' . $unite, 'Heures réalisées' . $unite, 'Solde' . $unite,
     'Absences', 'Jours de congé', 'Retards', 'Dépassements cumulés' . $unite,
+    'Fériés chômés payés' . $unite, 'Fériés chômés non payés' . $unite,
+    'Fériés travaillés' . $unite,
     'Théorique (min)', 'Réalisé (min)', 'Solde (min)',
 ], $sep);
 
@@ -341,6 +376,9 @@ fputcsv($out, [
     ($solde_total < 0 ? '-' : '+') . dolipointage_format_duree(abs($solde_total), $format),
     $totaux['abs'], $totaux['conges'], $totaux['ret'],
     dolipointage_format_duree($totaux['sup'], $format),
+    dolipointage_format_duree((int) ($totaux['fer_paye'] ?? 0), $format),
+    dolipointage_format_duree((int) ($totaux['fer_npaye'] ?? 0), $format),
+    dolipointage_format_duree((int) ($totaux['fer_trav'] ?? 0), $format),
     $totaux['theo'], $totaux['reel'], $solde_total,
 ], $sep);
 

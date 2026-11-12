@@ -92,6 +92,34 @@ if ($action === 'update' && $user->hasRight('dolipointage', 'administrer')) {
         }
         // Le samedi a sa propre heure : l'atelier ouvre plus tôt et ferme à
         // midi (décision du 24/09/2026).
+        // ── Jours fériés chômés, et journée de solidarité ─────────────
+        //
+        // Le formulaire envoie une case par jour férié. Aucune case cochée est
+        // une réponse légitime — « l'atelier travaille tous les jours fériés » —
+        // et ne doit pas se confondre avec « réglage jamais ouvert », qui vaut
+        // « tous chômés ». D'où le marqueur : sa présence dit que l'écran a été
+        // soumis, et le sentinelle AUCUN enregistre le choix explicite.
+        if (GETPOST('dp_feries_envoye', 'int')) {
+            $coches = GETPOST('DOLIPOINTAGE_FERIE_CHOME', 'array');
+            $coches = is_array($coches) ? array_filter(array_map('trim', $coches)) : [];
+            dolibarr_set_const($db, 'DOLIPOINTAGE_FERIES_CHOMES',
+                empty($coches) ? 'AUCUN' : implode(',', $coches), 'chaine', 0, '', $conf->entity);
+
+            // La colonne « Payé », enregistrée sous le MÊME marqueur : les deux
+            // colonnes partent dans la même soumission, et aucune ne doit se
+            // retrouver remise à son défaut parce que l'autre a été touchée.
+            $payes = GETPOST('DOLIPOINTAGE_FERIE_PAYE', 'array');
+            $payes = is_array($payes) ? array_filter(array_map('trim', $payes)) : [];
+            dolibarr_set_const($db, 'DOLIPOINTAGE_FERIES_PAYES',
+                empty($payes) ? 'AUCUN' : implode(',', $payes), 'chaine', 0, '', $conf->entity);
+        }
+        dolibarr_set_const($db, 'DOLIPOINTAGE_SOLIDARITE_PENTECOTE',
+            GETPOST('DOLIPOINTAGE_SOLIDARITE_PENTECOTE', 'int') ? 1 : 0, 'chaine', 0, '', $conf->entity);
+        $solidarite_date = trim((string) GETPOST('DOLIPOINTAGE_SOLIDARITE_DATE', 'alphanohtml'));
+        if ($solidarite_date === '' || preg_match('/^\d{4}-\d{2}-\d{2}$/', $solidarite_date)) {
+            dolibarr_set_const($db, 'DOLIPOINTAGE_SOLIDARITE_DATE', $solidarite_date, 'chaine', 0, '', $conf->entity);
+        }
+
         $muette_samedi = trim((string) GETPOST('DOLIPOINTAGE_MUETTE_HEURE_SAMEDI', 'alphanohtml'));
         if (preg_match('/^\d{2}:\d{2}$/', $muette_samedi)) {
             dolibarr_set_const($db, 'DOLIPOINTAGE_MUETTE_HEURE_SAMEDI', $muette_samedi, 'chaine', 0, '', $conf->entity);
@@ -424,18 +452,26 @@ $fer_lignes = dolipointage_feries_lignes($db);
 $fer_regles = dolipointage_feries_regles_connues();
 
 print '<table class="noborder centpercent">';
-print '<tr class="liste_titre"><td colspan="5"><b>Jours fériés pris en compte</b></td></tr>';
-print '<tr class="oddeven"><td colspan="5" class="opacitymedium">'
-    . 'Ces jours ne produisent ni « aucun badge un jour planifié » dans le message du soir, ni alerte'
-    . ' « pointeuse muette ». La liste vient du dictionnaire « Jours fériés » de Dolibarr : jours communs'
-    . ' et jours du pays de la société (' . dol_escape_htmltag($fer_pays['code'] !== '' ? $fer_pays['code'] : 'non renseigné') . ').'
-    . ' <b>Un jour désactivé dans le dictionnaire redevient un jour travaillé pour le pointage.</b>'
+print '<tr class="liste_titre"><td colspan="7"><b>Jours fériés pris en compte</b></td></tr>';
+print '<tr class="oddeven"><td colspan="7" class="opacitymedium">'
+    . 'La liste vient du dictionnaire « Jours fériés » de Dolibarr : jours communs et jours du pays de la'
+    . ' société (' . dol_escape_htmltag($fer_pays['code'] !== '' ? $fer_pays['code'] : 'non renseigné') . ').'
+    . ' <b>Un jour désactivé dans le dictionnaire n\'est plus un jour férié du tout.</b>'
+    . '<br><b>CHÔMÉ : cochez les jours où l\'atelier est FERMÉ.</b> Un jour coché n\'attend aucun badge : ni absence,'
+    . ' ni alerte « pointeuse muette », et les heures prévues sont comptées à part sur le récapitulatif.'
+    . ' Un jour décoché est un jour ouvré ordinaire — la pointeuse doit y parler, et une absence y reste une absence.'
+    . '<br><b>PAYÉ : cochez les jours que l\'entreprise RÉMUNÈRE.</b> Ce n\'est pas la même question :'
+    . ' un jour peut être chômé sans être payé. Les heures chômées apparaissent alors sur deux lignes distinctes'
+    . ' — payées et non payées — dans le récapitulatif, le CSV et le classeur Excel.'
+    . '<br><span class="opacitymedium">Le module ne calcule aucune majoration, aucun montant et aucune condition'
+    . ' d\'ancienneté : il note ce que vous déclarez et il l\'exporte. Le comptable tranche.</span>'
     . '</td></tr>';
 
 if (empty($fer_lignes)) {
-    print '<tr class="oddeven"><td colspan="5">Aucun jour férié actif pour ce pays : le pointage n\'en applique aucun.</td></tr>';
+    print '<tr class="oddeven"><td colspan="7">Aucun jour férié actif pour ce pays : le pointage n\'en applique aucun.</td></tr>';
 } else {
-    print '<tr class="liste_titre"><td>Code</td><td>Pays</td><td>Règle</td>'
+    print '<input type="hidden" name="dp_feries_envoye" value="1">';
+    print '<tr class="liste_titre"><td>Chômé</td><td>Payé</td><td>Code</td><td>Pays</td><td>Règle</td>'
         . '<td>' . $fer_annee . '</td><td>' . ($fer_annee + 1) . '</td></tr>';
     $fer_vus = [$fer_annee => [], $fer_annee + 1 => []];
     foreach ($fer_lignes as $fl) {
@@ -447,6 +483,10 @@ if (empty($fer_lignes)) {
             $fer_regle = 'règle « ' . $fl['dayrule'] . ' » inconnue — ignorée, par Dolibarr aussi';
         }
         print '<tr class="oddeven">';
+        print '<td><input type="checkbox" name="DOLIPOINTAGE_FERIE_CHOME[]" value="'
+            . dol_escape_htmltag($fl['code']) . '"' . (dolipointage_ferie_code_chome($fl['code']) ? ' checked' : '') . '></td>';
+        print '<td><input type="checkbox" name="DOLIPOINTAGE_FERIE_PAYE[]" value="'
+            . dol_escape_htmltag($fl['code']) . '"' . (dolipointage_ferie_code_paye($fl['code']) ? ' checked' : '') . '></td>';
         print '<td>' . dol_escape_htmltag($fl['code']) . '</td>';
         print '<td>' . ($fl['pays'] !== '' ? dol_escape_htmltag($fl['pays']) : '<span class="opacitymedium">tous</span>') . '</td>';
         print '<td>' . dol_escape_htmltag($fer_regle) . '</td>';
@@ -473,7 +513,23 @@ if (empty($fer_lignes)) {
 // Le dictionnaire n'est ouvert qu'aux administrateurs Dolibarr (admin/dict.php :
 // $allowed = $user->admin) : le bouton ne s'affiche qu'à eux. id=32 est
 // DICT_HRM_PUBLIC_HOLIDAY dans Dolibarr 22.
-print '<tr class="oddeven"><td colspan="5">';
+// ── La journée de solidarité ───────────────────────────────────────────
+//
+// Elle n'est pas fériée : c'est un jour TRAVAILLÉ, souvent le lundi de
+// Pentecôte, que le dictionnaire de Dolibarr ne connaît pas — il ne déclare
+// que le dimanche. Rien n'est coché par défaut : un jour travaillé mal nommé
+// vaut mieux qu'un jour inventé.
+print '<tr class="oddeven"><td colspan="7">';
+print '<input type="checkbox" name="DOLIPOINTAGE_SOLIDARITE_PENTECOTE" value="1"'
+    . (getDolGlobalInt('DOLIPOINTAGE_SOLIDARITE_PENTECOTE', 0) ? ' checked' : '') . '> ';
+print '<b>Le lundi de Pentecôte est notre journée de solidarité</b> — jour travaillé, nommé comme tel'
+    . ' sur le récapitulatif. ';
+print 'Autre date : <input type="text" name="DOLIPOINTAGE_SOLIDARITE_DATE" class="flat" style="width:120px"'
+    . ' placeholder="AAAA-MM-JJ" value="' . dol_escape_htmltag(getDolGlobalString('DOLIPOINTAGE_SOLIDARITE_DATE', '')) . '">';
+print ' <span class="opacitymedium">— si cette date est renseignée, elle l\'emporte sur la case.</span>';
+print '</td></tr>';
+
+print '<tr class="oddeven"><td colspan="7">';
 if (!empty($user->admin)) {
     print '<a class="button smallpaddingimp" href="' . DOL_URL_ROOT . '/admin/dict.php?id=32">Modifier la liste</a>';
     print ' <span class="opacitymedium">— ouvre le dictionnaire « Jours fériés » de Dolibarr.</span>';

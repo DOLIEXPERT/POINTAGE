@@ -1601,3 +1601,206 @@ function dolipointage_journal_chemin_defaut()
 {
     return dolipointage_dossier_personnel() . '/cron_dolipointage.log';
 }
+
+/**
+ * Ce jour férié est-il CHÔMÉ dans cet atelier ?
+ *
+ * DEUX QUESTIONS DIFFÉRENTES, ET C'EST TOUT L'OBJET DE CETTE FONCTION.
+ * « Est-ce un jour férié ? » relève du droit français et se lit dans le
+ * dictionnaire de Dolibarr. « Le garage ferme-t-il ce jour-là ? » relève de
+ * l'entreprise : seul le 1er mai est chômé pour tous par la loi, les dix autres
+ * dépendent de la convention et des usages.
+ *
+ * CE QUE LE MODULE EN FAIT, ET CE QU'IL N'EN FAIT PAS. Il n'est pas un logiciel
+ * de paie : il ne majore rien, ne décide pas si un jour est payé, et ne connaît
+ * aucune condition d'ancienneté. Il dit ce qu'est le jour et compte les heures ;
+ * le comptable tranche.
+ *
+ * LA RAISON TECHNIQUE D'EXISTER : savoir s'il faut ATTENDRE DES BADGES. Un
+ * férié chômé ne produit ni absence ni alerte « pointeuse muette » ; un férié
+ * travaillé est un jour ouvré comme un autre, et le silence de la pointeuse y
+ * mérite une alerte.
+ *
+ * Le réglage est une liste de codes du dictionnaire, séparés par des virgules.
+ * ABSENT = TOUS CHÔMÉS : c'est le cas le plus fréquent, et un réglage jamais
+ * ouvert ne doit pas faire disparaître un jour de fermeture.
+ *
+ * @param  string $date 'Y-m-d'
+ * @return bool         false si la date n'est pas fériée, ou si l'atelier la travaille
+ */
+function dolipointage_ferie_chome($date)
+{
+    global $db;
+
+    $date = substr((string) $date, 0, 10);
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        return false;
+    }
+
+    $codes = dolipointage_feries_annee($db, (int) substr($date, 0, 4))[$date] ?? null;
+    if ($codes === null) {
+        return false;   // pas un jour férié
+    }
+
+    $reglage = trim(getDolGlobalString('DOLIPOINTAGE_FERIES_CHOMES', ''));
+    if ($reglage === '') {
+        return true;    // réglage jamais ouvert : tous chômés
+    }
+    if ($reglage === 'AUCUN') {
+        return false;   // choix explicite : l'atelier travaille tous les fériés
+    }
+
+    $chomes = array_filter(array_map('trim', explode(',', $reglage)));
+
+    // Une date peut porter deux codes — le 15/08 est à la fois commun et FR.
+    // Il suffit qu'un seul soit coché pour que le jour soit chômé.
+    foreach ((array) $codes as $code) {
+        if (in_array($code, $chomes, true)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Ce CODE du dictionnaire est-il coché comme chômé ?
+ *
+ * Sert à l'écran de configuration, qui raisonne par code et non par date — une
+ * règle mobile comme l'Ascension n'a pas de date fixe à présenter.
+ *
+ * Mêmes conventions que dolipointage_ferie_chome() : réglage vide = tous
+ * chômés, sentinelle AUCUN = aucun.
+ *
+ * @param  string $code Code du dictionnaire, par exemple 'FR-ARMISTICE'
+ * @return bool
+ */
+function dolipointage_ferie_code_chome($code)
+{
+    $reglage = trim(getDolGlobalString('DOLIPOINTAGE_FERIES_CHOMES', ''));
+    if ($reglage === '') {
+        return true;
+    }
+    if ($reglage === 'AUCUN') {
+        return false;
+    }
+
+    return in_array(trim((string) $code), array_map('trim', explode(',', $reglage)), true);
+}
+
+/**
+ * Ce jour férié est-il PAYÉ dans cet atelier ?
+ *
+ * TROISIÈME QUESTION, ENCORE DIFFÉRENTE DES DEUX AUTRES. « Est-ce férié ? »
+ * relève du droit. « Le garage ferme-t-il ? » relève de l'organisation. « Est-ce
+ * rémunéré ? » relève de la paie — et un jour peut parfaitement être chômé sans
+ * être payé : un salarié de moins de trois mois d'ancienneté, par exemple, n'a
+ * pas droit au maintien de salaire pour les fériés autres que le 1er mai.
+ *
+ * CE QUE LE MODULE EN FAIT : IL LE NOTE. Il n'en déduit aucun montant, aucune
+ * majoration, aucune condition d'ancienneté. Il déclare ce que l'atelier
+ * déclare, et il l'écrit dans les exports pour que le comptable le voie. Si ce
+ * réglage disparaissait, les heures chômées resteraient comptées — c'est leur
+ * ventilation en deux lignes qui serait perdue, pas le total.
+ *
+ * Mêmes conventions que dolipointage_ferie_chome() : réglage vide = tous payés
+ * — c'est le cas courant —, sentinelle AUCUN = aucun.
+ *
+ * @param  string $date 'Y-m-d'
+ * @return bool         false si la date n'est pas fériée, ou si l'atelier ne la paie pas
+ */
+function dolipointage_ferie_paye($date)
+{
+    global $db;
+
+    $date = substr((string) $date, 0, 10);
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        return false;
+    }
+
+    $codes = dolipointage_feries_annee($db, (int) substr($date, 0, 4))[$date] ?? null;
+    if ($codes === null) {
+        return false;   // pas un jour férié
+    }
+
+    $reglage = trim(getDolGlobalString('DOLIPOINTAGE_FERIES_PAYES', ''));
+    if ($reglage === '') {
+        return true;    // réglage jamais ouvert : tous payés
+    }
+    if ($reglage === 'AUCUN') {
+        return false;
+    }
+
+    $payes = array_filter(array_map('trim', explode(',', $reglage)));
+
+    // Comme pour le chômage : une date à deux codes — le 15/08 est commun ET
+    // français — est payée dès qu'un seul de ses codes l'est.
+    foreach ((array) $codes as $code) {
+        if (in_array($code, $payes, true)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Ce CODE du dictionnaire est-il coché comme payé ?
+ *
+ * Pour l'écran de configuration, qui raisonne par code. Réglage vide = tous
+ * payés, sentinelle AUCUN = aucun.
+ *
+ * @param  string $code Code du dictionnaire, par exemple 'FR-ARMISTICE'
+ * @return bool
+ */
+function dolipointage_ferie_code_paye($code)
+{
+    $reglage = trim(getDolGlobalString('DOLIPOINTAGE_FERIES_PAYES', ''));
+    if ($reglage === '') {
+        return true;
+    }
+    if ($reglage === 'AUCUN') {
+        return false;
+    }
+
+    return in_array(trim((string) $code), array_map('trim', explode(',', $reglage)), true);
+}
+
+/**
+ * Ce jour est-il la journée de solidarité de l'atelier ?
+ *
+ * Elle n'est PAS un jour férié : c'est un jour TRAVAILLÉ, souvent le lundi de
+ * Pentecôte, que Dolibarr ne déclare pas — son dictionnaire ne connaît que le
+ * dimanche. Le module ne lui applique aucune règle de paie ; il la nomme, pour
+ * qu'un récapitulatif ne présente pas comme un lundi ordinaire un jour qui ne
+ * l'est pas.
+ *
+ * Deux réglages, dans cet ordre : une date précise si elle est renseignée,
+ * sinon le lundi de Pentecôte si la case est cochée. Rien par défaut — un jour
+ * travaillé mal nommé vaut mieux qu'un jour inventé.
+ *
+ * @param  string $date 'Y-m-d'
+ * @return bool
+ */
+function dolipointage_jour_solidarite($date)
+{
+    $date = substr((string) $date, 0, 10);
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        return false;
+    }
+
+    $fixe = trim(getDolGlobalString('DOLIPOINTAGE_SOLIDARITE_DATE', ''));
+    if ($fixe !== '') {
+        return substr($fixe, 0, 10) === $date;
+    }
+
+    if (!getDolGlobalInt('DOLIPOINTAGE_SOLIDARITE_PENTECOTE', 0)) {
+        return false;
+    }
+
+    // Lundi de Pentecôte : Pâques + 50 jours. Même calcul que les fêtes mobiles
+    // du dictionnaire, et sans l'extension PHP « calendar ».
+    $lundi = gmdate('Y-m-d', dolipointage_paques_gmt((int) substr($date, 0, 4)) + 50 * 86400);
+
+    return $lundi === $date;
+}

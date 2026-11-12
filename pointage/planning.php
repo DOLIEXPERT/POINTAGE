@@ -274,6 +274,10 @@ print <<<CSS
 .pl-ecart-moins{color:#9a3412}
 /* Jour de repos : distinct d'une journee planifiee non pointee */
 .pl-repos{background:#fafafa;border:1px dashed #e5e7eb}
+/* Ferie chome : bleu, et surtout PAS le gris du repos. Le repos hebdomadaire
+   et le chomage d un jour ferie sont deux regimes differents. */
+.pl-ferie{background:#eff6ff;border:1px solid #bfdbfe}
+.pl-etat.pl-ferie{color:#1d4ed8}
 .pl-repos .pl-cell-val{color:#c4c4c4;font-style:italic}
 /* ─── Vue employé : des cellules de tableau, pas des boîtes flex ───────
    .pl-cell porte display:flex — c'est juste pour un <div> DANS une case
@@ -535,6 +539,9 @@ if ($vue === 'employe') {
             $et_cls = isset($conge_classes[$tc])
                 ? $conge_classes[$tc]['cls'] : $conge_classes['AUTRE']['cls'];
         }
+        elseif ($jv['statut'] === 'ferie_chome')      { $et_cls = 'pl-ferie'; }
+        elseif ($jv['statut'] === 'ferie_travaille')  { $et_cls = 'pl-present'; }
+        elseif ($jv['statut'] === 'solidarite')       { $et_cls = 'pl-present'; }
         elseif ($jv['statut'] === 'absent')           { $et_cls = 'pl-absent'; }
         elseif ($jv['statut'] === 'retard')           { $et_cls = 'pl-retard'; }
         elseif ($jv['statut'] === 'partiel')          { $et_cls = 'pl-partiel'; }
@@ -551,6 +558,12 @@ if ($vue === 'employe') {
         } elseif ($jv['statut'] === 'conge') {
             print 'Congé' . (!empty($jv['conge']) && $jv['conge'] !== 'CP'
                 ? ' (' . dol_escape_htmltag($jv['conge']) . ')' : '');
+        } elseif ($jv['statut'] === 'ferie_chome') {
+            print 'Férié chômé';
+        } elseif ($jv['statut'] === 'ferie_travaille') {
+            print 'Férié travaillé';
+        } elseif ($jv['statut'] === 'solidarite') {
+            print 'Journée de solidarité';
         } elseif ($jv['statut'] === 'absent') {
             print 'Absent';
         } elseif ($jv['statut'] === 'retard') {
@@ -683,6 +696,9 @@ $legend_items = [
     // planifiée ou non.
     ['bg'=>'#f8fbff', 'border'=>'#c7ddf2', 'label'=>'À venir — planifié'],
     ['bg'=>'#fafafa', 'border'=>'#e5e7eb', 'label'=>'Repos — non planifié'],
+    // Le férié chômé a sa propre entrée : une légende qui le rangerait avec le
+    // repos effacerait la distinction que tout ce lot vient d'établir.
+    ['bg'=>'#eff6ff', 'border'=>'#bfdbfe', 'label'=>'Férié chômé — atelier fermé'],
 ];
 print '<div class="pl-legend">';
 foreach ($legend_items as $li) {
@@ -822,7 +838,32 @@ foreach ($employees as $emp) {
         // affichait sept jours de « Formation » d'affilée, week-end compris,
         // là où le décompte n'en retenait que quatre — et quiconque lit le
         // planning au mur compte sept jours de solde consommés.
-        if ($type_conge !== null && $j['travaille'] == 0 && $j['planifie']) {
+        // LE FÉRIÉ CHÔMÉ DANS LA GRILLE DE LA SEMAINE — et c'est la recette
+        // du 12/11 qui l'a révélé, en comparant les témoins du staging.
+        //
+        // CETTE VUE NE LIT PAS « statut ». Elle enchaîne ses propres conditions
+        // sur getJourneeCalcul(). Une fois l'absence corrigée dans le moteur,
+        // la journée du 11/11 ne tombait plus dans « absence » et finissait
+        // dans le dernier « sinon » : la case annonçait « Incomplet ». Deux
+        // écrans sur la même donnée, deux chaînes de décision : celle-ci
+        // devait être reprise elle aussi.
+        //
+        // L'ORDRE EST CELUI DU MOTEUR. L'arrêt maladie garde son régime ; le
+        // badgeage passe devant, et la case montre alors les heures faites ;
+        // les congés payés s'effacent devant la fermeture de l'atelier, parce
+        // qu'un jour de solde ne se consomme pas un jour où l'atelier ferme.
+        //
+        // UN JOUR À VENIR EST NOMMÉ, LUI AUSSI, et non « À venir » : une
+        // fermeture connue d'avance est précisément ce qu'un planning doit
+        // montrer avant la date, pas après.
+        //
+        // Les créneaux prévus RESTENT affichés, contrairement au congé : ces
+        // heures restaient dues (L. 3133-3), et la case doit le laisser voir.
+        if (!empty($j['ferie_chome']) && $j['planifie'] && $j['travaille'] == 0
+            && ($type_conge === null || $type_conge === 'CP')) {
+            $cell_cls = 'pl-ferie';
+            $val      = 'Férié chômé';
+        } elseif ($type_conge !== null && $j['travaille'] == 0 && $j['planifie']) {
             $cg       = isset($conge_classes[$type_conge]) ? $conge_classes[$type_conge] : $conge_classes['AUTRE'];
             $cell_cls = $cg['cls'];
             $val      = $cg['lbl'];

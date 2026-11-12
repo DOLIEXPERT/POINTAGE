@@ -143,8 +143,14 @@ function dpx_couleur_ecart($ws, $cellule, $min)
     }
 }
 
-/** Libellé lisible d'un statut du moteur (mêmes mots que le récapitulatif PDF). */
-function dpx_libelle_statut($statut, $type_conge)
+/**
+ * Libellé lisible d'un statut du moteur (mêmes mots que le récapitulatif PDF).
+ *
+ * $non_paye n'est renseigné que pour un férié chômé : le classeur dit alors
+ * « (non payé) », comme le PDF. Paramètre optionnel, pour ne rien changer aux
+ * appels existants.
+ */
+function dpx_libelle_statut($statut, $type_conge, $non_paye = false)
 {
     switch ($statut) {
         case 'hors_suivi':    return 'Non suivi';
@@ -152,6 +158,9 @@ function dpx_libelle_statut($statut, $type_conge)
         case 'futur':         return 'À venir';
         case 'conge':         return 'Congé' . (($type_conge && $type_conge !== 'CP') ? ' (' . $type_conge . ')' : '');
         case 'absent':        return 'Absent';
+        case 'ferie_chome':     return 'Férié chômé' . ($non_paye ? ' (non payé)' : '');
+        case 'ferie_travaille': return 'Férié travaillé';
+        case 'solidarite':      return 'Journée de solidarité';
         case 'retard':        return 'Retard';
         case 'present':       return 'Présent';
         case 'partiel':       return 'Partiel';
@@ -289,7 +298,8 @@ function dpx_feuille_synthese($ws, array $d, array $c)
 
     // Données
     $r   = 7;
-    $tot = ['jp' => 0, 'theo' => 0, 'reel' => 0, 'abs' => 0, 'cong' => 0, 'ret' => 0, 'sup' => 0];
+    $tot = ['jp' => 0, 'theo' => 0, 'reel' => 0, 'abs' => 0, 'cong' => 0, 'ret' => 0, 'sup' => 0,
+            'fer_paye' => 0, 'fer_npaye' => 0, 'fer_trav' => 0];
     $defaut_present = false;
 
     foreach ($d['employes'] as $i => $e) {
@@ -330,6 +340,9 @@ function dpx_feuille_synthese($ws, array $d, array $c)
         $tot['reel'] += $reel;
         $tot['abs']  += (int) $rc['nb_absences'];
         $tot['cong'] += (int) $rc['nb_conges'];
+        $tot['fer_paye']  += (int) ($rc['minutes_feries_chomees_payees'] ?? 0);
+        $tot['fer_npaye'] += (int) ($rc['minutes_feries_chomees_non_payees'] ?? 0);
+        $tot['fer_trav']  += (int) ($rc['minutes_feries_travaillees'] ?? 0);
         $tot['ret']  += (int) $rc['nb_retards'];
         $tot['sup']  += (int) $rc['nb_heures_sup'];
         $r++;
@@ -356,6 +369,31 @@ function dpx_feuille_synthese($ws, array $d, array $c)
     ] + dpx_fond($c['marine']));
     $ws->getRowDimension($r)->setRowHeight(20);
 
+    // ── LES TROIS LIGNES DES JOURS FÉRIÉS ───────────────────────────────
+    //
+    // Sous le TOTAL, et non en colonnes : la grille A..M porte ses fusions et
+    // ses séparateurs de groupes, et trois colonnes de plus décaleraient tout.
+    // Les mêmes lignes, dans le même ordre que dans le CSV.
+    //
+    // Elles paraissent même à zéro. Le module ne majore rien et ne décide pas
+    // de ce qui est payé : il note ce que l'atelier déclare et le rend visible.
+    $rf = $r + 1;
+    foreach ([
+        ['Heures fériées chômées PAYÉES',     (int) $tot['fer_paye']],
+        ['Heures fériées chômées NON PAYÉES', (int) $tot['fer_npaye']],
+        ['Heures fériées travaillées',        (int) $tot['fer_trav']],
+    ] as $lf) {
+        $ws->setCellValue('A' . $rf, $lf[0]);
+        $ws->mergeCells('A' . $rf . ':C' . $rf);
+        $ws->setCellValue('D' . $rf, dpx_duree($lf[1]));
+        $ws->setCellValue('G' . $rf, dpx_centiemes($lf[1]));
+        $ws->getStyle('D' . $rf)->getNumberFormat()->setFormatCode(DPX_FMT_HM);
+        $ws->getStyle('G' . $rf)->getNumberFormat()->setFormatCode(DPX_FMT_C);
+        dpx_style($ws, 'A' . $rf . ':M' . $rf, ['font' => ['color' => ['rgb' => $c['bleu']]]]);
+        dpx_style($ws, 'D' . $rf . ':I' . $rf, ['alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT]]);
+        $rf++;
+    }
+
     // Formats et alignements du tableau
     if ($der >= 7) {
         dpx_style($ws, 'A7:M' . $der, ['borders' => ['bottom' => ['borderStyle' => Border::BORDER_HAIR, 'color' => ['rgb' => $c['gris_bord']]]]]);
@@ -371,8 +409,8 @@ function dpx_feuille_synthese($ws, array $d, array $c)
         dpx_style($ws, $col . '6:' . $col . $r, ['borders' => ['right' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => $c['gris_bord']]]]]);
     }
 
-    // Notes de bas de tableau
-    $n = $r + 2;
+    // Notes de bas de tableau — après les deux lignes des jours fériés
+    $n = $rf + 1;
     $notes = [];
     if ($defaut_present) {
         $notes[] = 'Source du prévu « défaut » : employé sans planning, son prévu est calculé sur une journée forfaitaire et non sur un horaire convenu.';
@@ -564,7 +602,8 @@ function dpx_feuille_employe($ws, array $e, array $d, array $c)
             dpx_couleur_ecart($ws, 'G' . $r, $cpt['ecart']);
             dpx_couleur_ecart($ws, 'J' . $r, $cpt['ecart']);
         }
-        $ws->setCellValue('K' . $r, dpx_libelle_statut($statut, $j['conge']));
+        $ws->setCellValue('K' . $r, dpx_libelle_statut($statut, $j['conge'],
+            $statut === 'ferie_chome' && empty($j['ferie_paye'])));
 
         // Habillage de la ligne selon le statut
         $ligne = 'A' . $r . ':K' . $r;
@@ -580,6 +619,11 @@ function dpx_feuille_employe($ws, array $e, array $d, array $c)
             case 'absent':
                 dpx_style($ws, $ligne, dpx_fond($c['rouge_fond']));
                 dpx_style($ws, 'K' . $r, ['font' => ['bold' => true, 'color' => ['rgb' => $c['rouge']]]]);
+                break;
+            case 'ferie_chome':
+                // Même famille visuelle que le congé — une journée non
+                // travaillée et sans reproche —, jamais celle de l'absence.
+                dpx_style($ws, $ligne, dpx_fond($c['violet_fond']));
                 break;
             case 'conge':
                 dpx_style($ws, $ligne, dpx_fond($c['violet_fond']));

@@ -351,7 +351,21 @@ foreach ($employees as $emp) {
         // « Repos ». Poser « Congé » sur un samedi non travaillé laisserait
         // croire qu'un jour de solde a été consommé — et ferait diverger cet
         // écran de la vue employé, ce que ce correctif existe pour empêcher.
-        if (!empty($j_today['conge']) && !empty($j_today['planifie'])) {
+        // UN JOUR FÉRIÉ CHÔMÉ PASSE AVANT TOUT LE RESTE — sauf l'arrêt
+        // maladie, dont le régime prime (le contrat est déjà suspendu). Sans
+        // cette branche, le tableau de bord dirait « Absent » un jour où
+        // l'atelier est fermé, ce qui se lit comme un manquement du salarié.
+        $ferie_chome_today = !empty($j_today['ferie_chome']) && !empty($j_today['planifie']);
+        $maladie_today     = (!empty($j_today['conge']) && $j_today['conge'] !== 'CP');
+
+        if ($ferie_chome_today && $maladie_today && empty($j_today['travaille'])) {
+            $today_status[$uid] = 'conge';
+            $today_conge[$uid]  = $j_today['conge'];
+        } elseif ($ferie_chome_today && !empty($j_today['travaille'])) {
+            $today_status[$uid] = 'ferie_travaille';
+        } elseif ($ferie_chome_today) {
+            $today_status[$uid] = 'ferie_chome';
+        } elseif (!empty($j_today['conge']) && !empty($j_today['planifie'])) {
             $today_status[$uid] = 'conge';
             $today_conge[$uid]  = $j_today['conge'];
         } elseif (empty($j_today['planifie'])) {
@@ -390,6 +404,9 @@ $nb_conges_today   = count(array_filter($today_status, fn($s) => $s === 'conge')
 // Ceux-là sortent du compteur « Absent » : il ne compte plus que les absences
 // établies contre un horaire convenu.
 $nb_sans_plan_today = count(array_filter($today_status, fn($s) => $s === 'sans_planning'));
+// Jours fériés : comptés à part, jamais parmi les absents.
+$nb_ferie_chome_today = count(array_filter($today_status, fn($s) => $s === 'ferie_chome'));
+$nb_ferie_trav_today  = count(array_filter($today_status, fn($s) => $s === 'ferie_travaille'));
 
 // ─────────────────────────────────────────────────────────────────────
 // LABELS MOIS
@@ -444,6 +461,9 @@ print <<<CSS
 .dp-dot-gray{background:#d1d5db}
 .dp-dot-pale{background:#f3f4f6;border:1px solid #d1d5db;box-sizing:border-box}
 .dp-dot-violet{background:#7e22ce}
+/* Ferie chome : bleu. Ni le gris pale du repos, ni le violet du conge —
+   un jour de fermeture legale n'est ni l'un ni l'autre. */
+.dp-dot-ferie{background:#1d4ed8}
 /* Creux, et non plein : les autres pastilles disent un etat, celle-ci
    dit qu'on n'en connait pas. */
 .dp-dot-forfait{background:#fff;border:2px solid #d97706;box-sizing:border-box}
@@ -900,6 +920,9 @@ print '<div class="dp-leg-item"><span class="dp-dot dp-dot-gray"></span>Absent (
 // entrées apparaissent et disparaissent se relit mal, et leur absence un
 // jour de semaine est en soi une information.
 print '<div class="dp-leg-item"><span class="dp-dot dp-dot-pale"></span>Repos ('.$nb_repos_today.')</div>';
+// Montrée même à zéro, comme « Repos » et « Congé » : une légende dont les
+// entrées apparaissent et disparaissent se relit à chaque fois.
+print '<div class="dp-leg-item"><span class="dp-dot dp-dot-ferie"></span>Férié chômé ('.$nb_ferie_chome_today.')</div>';
 print '<div class="dp-leg-item"><span class="dp-dot dp-dot-violet"></span>Congé ('.$nb_conges_today.')</div>';
 // Montré même à zéro, comme les deux précédents — et ici c'est une sentinelle :
 // le jour où un salarié est créé sans que son planning soit saisi, ce compteur
@@ -939,6 +962,12 @@ foreach ($employees as $emp) {
         $dot = 'dp-dot-violet';
         $ct  = $today_conge[$uid] ?? '';
         $sub = 'Congé' . (($ct !== '' && $ct !== 'CP') ? ' (' . $ct . ')' : '');
+    } elseif ($statut === 'ferie_chome') {
+        $dot = 'dp-dot-ferie';
+        $sub = 'Férié chômé';
+    } elseif ($statut === 'ferie_travaille') {
+        $dot = 'dp-dot-ferie';
+        $sub = 'Férié travaillé';
     } elseif ($statut === 'repos') {
         $dot = 'dp-dot-pale';
         $sub = 'Repos';

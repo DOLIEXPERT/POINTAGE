@@ -1493,6 +1493,19 @@ class DolipointageEvent
         $nb_jours_planifies = 0;
         $nb_conges         = 0;
         $minutes_conges    = 0;
+        // Jours fériés : QUATRE compteurs, parce que les heures chômées se
+        // ventilent selon que l'atelier paie le jour ou non — un jour chômé
+        // n'est pas forcément payé. Les heures travaillées un jour de
+        // fermeture sont celles que le comptable aura à traiter.
+        //
+        // Les deux totaux historiques sont conservés dans le retour, comme
+        // somme des deux lignes : tout ce qui les lisait déjà continue de
+        // fonctionner, et le total ne dépend pas du réglage « payé ».
+        $nb_feries_chomes_payes      = 0;
+        $nb_feries_chomes_non_payes  = 0;
+        $min_feries_chomees_payees     = 0;
+        $min_feries_chomees_non_payees = 0;
+        $minutes_feries_travaillees = 0;
 
         for ($d = 1; $d <= $nb_jours; $d++) {
             $date  = sprintf('%04d-%02d-%02d', $year, $month, $d);
@@ -1543,11 +1556,43 @@ class DolipointageEvent
             // AUCUNE LIGNE DE PAIE NE BOUGE — vérifié avant d'écrire ceci.
             $hors_suivi = $avant_service && empty($calc['conge']);
 
+            // ── L'ORDRE DES STATUTS, ET IL EST JURIDIQUE ─────────────────
+            //
+            //   maladie en cours        → MALADIE : le contrat est déjà
+            //                             suspendu, les régimes ne se cumulent
+            //                             pas (Cass. soc. 19/03/1986) ;
+            //   aucune heure planifiée  → REPOS : un férié tombant un jour de
+            //                             repos n'ouvre aucun droit ;
+            //   journée de solidarité   → SOLIDARITE : jour travaillé, que le
+            //                             dictionnaire ne connaît pas ;
+            //   badges présents         → FERIE_TRAVAILLE : les heures comptent
+            //                             UNE SEULE FOIS en réalisé, et une
+            //                             seconde fois dans leur compteur — les
+            //                             doubler fausserait les cumuls ;
+            //   congés payés en cours   → FERIE_CHOME, et AUCUN jour de congé
+            //                             décompté (Cass. soc. 13/02/1991) ;
+            //   aucun badge             → FERIE_CHOME.
+            //
+            // Le badgeage passe avant les congés payés : ce qui s'est
+            // réellement produit prime sur ce qui était prévu.
+            $ferie_chome = !empty($calc['ferie_chome']) && !empty($calc['planifie']);
+            $est_maladie = (!empty($calc['conge']) && $calc['conge'] !== 'CP');
+
             $statut = 'repos';
             if ($hors_suivi) {
                 $statut = 'hors_suivi';
             } elseif ($futur) {
                 $statut = $calc['planifie'] ? 'futur' : 'repos';
+            } elseif ($ferie_chome && $est_maladie && $calc['travaille'] == 0) {
+                $statut = 'conge';          // arrêt maladie : inchangé
+            } elseif ($ferie_chome && !empty($calc['solidarite'])) {
+                $statut = 'solidarite';
+            } elseif ($ferie_chome && $calc['travaille'] > 0) {
+                $statut = 'ferie_travaille';
+            } elseif ($ferie_chome) {
+                $statut = 'ferie_chome';    // y compris pendant des congés payés
+            } elseif (!empty($calc['solidarite']) && $calc['planifie']) {
+                $statut = 'solidarite';
             } elseif ($calc['travaille'] > 0) {
                 $statut = $calc['retard'] ? 'retard' : ($calc['complet'] ? 'present' : 'partiel');
             } elseif (!empty($calc['conge']) && $calc['planifie']) {
@@ -1569,13 +1614,33 @@ class DolipointageEvent
                 $est_conge = (!empty($calc['conge']) && $calc['travaille'] == 0);
 
                 if ($calc['planifie']) {
-                    if ($est_conge) {
+                    if ($statut === 'ferie_chome') {
+                        // MÊME TRAITEMENT QUE LE CONGÉ, et pour la même raison :
+                        // ces heures sont dues sans être faites (L. 3133-3). Les
+                        // laisser dans le théorique du mois afficherait un
+                        // déficit que le salarié ne doit pas. Elles ont leur
+                        // compteur, visible sur les documents.
+                        if (!empty($calc['ferie_paye'])) {
+                            $nb_feries_chomes_payes++;
+                            $min_feries_chomees_payees += $calc['theorique'];
+                        } else {
+                            $nb_feries_chomes_non_payes++;
+                            $min_feries_chomees_non_payees += $calc['theorique'];
+                        }
+                    } elseif ($est_conge) {
                         $nb_conges++;
                         $minutes_conges += $calc['theorique'];
                     } else {
                         $nb_jours_planifies++;
                         $total_theorique += $calc['theorique'];
                     }
+                }
+                // Heures réellement badgées un jour férié chômé. Elles sont
+                // DÉJÀ dans le réalisé : ce compteur les montre à part, il ne
+                // les ajoute pas. Le module ne majore rien — il rend visible
+                // ce que le comptable aura à traiter.
+                if ($statut === 'ferie_travaille') {
+                    $minutes_feries_travaillees += $calc['travaille'];
                 }
                 if ($statut === 'absent')  { $nb_absences++; }
                 if ($calc['retard'])       { $nb_retards++; }
@@ -1609,6 +1674,10 @@ class DolipointageEvent
                 'scenario'   => $calc['scenario'],
                 'source'     => $calc['source'],
                 'conge'      => $calc['conge'],
+                'ferie'       => !empty($calc['ferie']),
+                'ferie_chome' => !empty($calc['ferie_chome']),
+                'ferie_paye'  => !empty($calc['ferie_paye']),
+                'solidarite'  => !empty($calc['solidarite']),
             ];
         }
 
@@ -1622,6 +1691,21 @@ class DolipointageEvent
             'nb_heures_sup'      => $nb_heures_sup,
             'nb_conges'          => $nb_conges,
             'minutes_conges'     => $minutes_conges,
+            // Les lignes que les documents doivent porter. Celles qui valent
+            // zéro restent affichées : une ligne absente ne se remarque pas,
+            // et ce sont elles qui appelleront un traitement de paie le jour
+            // où elles seront remplies.
+            //
+            // Les deux premières clés sont les totaux, somme des payées et des
+            // non payées : elles ne bougent pas quand le réglage « payé »
+            // change, et tout ce qui les lisait déjà continue de les lire.
+            'nb_feries_chomes'           => $nb_feries_chomes_payes + $nb_feries_chomes_non_payes,
+            'minutes_feries_chomees'     => $min_feries_chomees_payees + $min_feries_chomees_non_payees,
+            'nb_feries_chomes_payes'           => $nb_feries_chomes_payes,
+            'nb_feries_chomes_non_payes'       => $nb_feries_chomes_non_payes,
+            'minutes_feries_chomees_payees'    => $min_feries_chomees_payees,
+            'minutes_feries_chomees_non_payees' => $min_feries_chomees_non_payees,
+            'minutes_feries_travaillees' => $minutes_feries_travaillees,
         ];
     }
 
@@ -1785,6 +1869,48 @@ class DolipointageEvent
             return $this->cache_planning_jour[$cle_jour];
         }
 
+        // ── CE QU'EST LE JOUR — jours fériés, 11/11/2026 ─────────────────
+        //
+        // Jusqu'ici, les jours fériés n'étaient connus que du message du soir
+        // et de l'alerte « pointeuse muette » (lot B, 24/09). Le reste du
+        // module les ignorait : le 11/11/2026, garage fermé par la loi et aucun
+        // badge, le tableau de bord comptait TROIS ABSENCES. Une absence se lit
+        // comme un manquement du salarié, sur un document qui accompagne une
+        // paie.
+        //
+        // LES HEURES PRÉVUES RESTENT DUES, ET NE SONT PAS MISES À ZÉRO.
+        // Article L. 3133-3 : le chômage d'un jour férié ne peut entraîner
+        // aucune perte de salaire. La journée garde donc ses créneaux et son
+        // théorique ; ce sont les SUITES qui changent — pas d'absence, et les
+        // heures vont dans leur propre compteur, hors écart du mois, comme le
+        // module le fait déjà pour les congés.
+        //
+        // TROIS DRAPEAUX, PARCE QUE CE SONT TROIS QUESTIONS DISTINCTES :
+        //   ferie       — le droit français le dit, via le dictionnaire ;
+        //   ferie_chome — l'atelier ferme-t-il ce jour-là ? Lui seul décide s'il
+        //                 faut attendre des badges ;
+        //   solidarite  — un jour TRAVAILLÉ que le dictionnaire ne connaît pas.
+        //
+        // LE MODULE NE CALCULE AUCUNE PAIE. Pas de majoration, pas de décision
+        // « payé ou non », pas de condition d'ancienneté. Il constate et il
+        // exporte ; le comptable tranche.
+        dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+        $ferie = function_exists('dolipointage_jour_ferie')
+            ? dolipointage_jour_ferie($date)
+            : false;
+        $ferie_chome = ($ferie && function_exists('dolipointage_ferie_chome'))
+            ? dolipointage_ferie_chome($date)
+            : false;
+        // QUATRIÈME DRAPEAU, QUATRIÈME QUESTION : ce jour est-il payé ? Elle ne
+        // se déduit pas des trois autres — un jour chômé peut ne pas être payé.
+        // Le module la NOTE et l'exporte ; il n'en calcule rien.
+        $ferie_paye = ($ferie && function_exists('dolipointage_ferie_paye'))
+            ? dolipointage_ferie_paye($date)
+            : false;
+        $solidarite = function_exists('dolipointage_jour_solidarite')
+            ? dolipointage_jour_solidarite($date)
+            : false;
+
         $scenario = function_exists('dolipointage_scenario_actif')
             ? dolipointage_scenario_actif($this->db, $fk_user, $date)
             : 'NORMAL';
@@ -1808,7 +1934,13 @@ class DolipointageEvent
         // Aucun planning du tout : ancien comportement, le temps que tous les
         // employés soient saisis. Sans ce repli, ils deviendraient tous absents.
         if (empty($sem)) {
-            return $this->cache_planning_jour[$cle_jour] = $this->getPlanningJourRepli($fk_user, $date);
+            $repli = $this->getPlanningJourRepli($fk_user, $date);
+            $repli['ferie']       = $ferie;
+            $repli['ferie_chome'] = $ferie_chome;
+            $repli['ferie_paye']  = $ferie_paye;
+            $repli['solidarite']  = $solidarite;
+
+            return $this->cache_planning_jour[$cle_jour] = $repli;
         }
 
         $jour     = (int) date('N', strtotime($date));
@@ -1826,6 +1958,10 @@ class DolipointageEvent
             'minutes'     => $minutes,
             'heure_debut' => !empty($creneaux) ? $creneaux[0]['debut'] : null,
             'source'      => 'planning',
+            'ferie'       => $ferie,
+            'ferie_chome' => $ferie_chome,
+            'ferie_paye'  => $ferie_paye,
+            'solidarite'  => $solidarite,
         ];
     }
 
@@ -1853,6 +1989,13 @@ class DolipointageEvent
             'minutes'     => $ouvre ? (int) $conf_emp['duree_journee'] : 0,
             'heure_debut' => $ouvre ? substr($conf_emp['heure_entree_matin'], 0, 5) : null,
             'source'      => 'repli',
+            // Les trois drapeaux sont posés par l'appelant, qui les a déjà
+            // calculés : un jour férié reste planifié, ce sont ses suites qui
+            // changent.
+            'ferie'       => false,
+            'ferie_chome' => false,
+            'ferie_paye'  => false,
+            'solidarite'  => false,
         ];
     }
 
@@ -2372,6 +2515,13 @@ class DolipointageEvent
             'planifie'   => $planning['planifie'],
             'scenario'   => $planning['scenario'],
             'source'     => $planning['source'],
+            // Les trois drapeaux du jour, repris tels quels : les écrans et les
+            // exports y lisent de quoi NOMMER la journée, et le récapitulatif
+            // de quoi la compter à part.
+            'ferie'       => !empty($planning['ferie']),
+            'ferie_chome' => !empty($planning['ferie_chome']),
+            'ferie_paye'  => !empty($planning['ferie_paye']),
+            'solidarite'  => !empty($planning['solidarite']),
             'theorique'  => (int) $planning['minutes'],
             'creneaux'   => $planning['creneaux'],
             'travaille'  => $travaille,
@@ -2385,7 +2535,12 @@ class DolipointageEvent
             // Un jour couvert par un congé validé n'est PAS une absence : le
             // salarié était autorisé à ne pas venir.
             'conge'      => $conge,
-            'absence'    => ($planning['planifie'] && empty($events_jour) && $conge === null),
+            // Un jour férié CHÔMÉ n'est pas une absence : l'atelier était
+            // fermé, personne n'avait à venir. Un férié que l'atelier TRAVAILLE
+            // reste un jour ouvré ordinaire, et l'absence y garde tout son
+            // sens — c'est toute la raison d'être du réglage des jours chômés.
+            'absence'    => ($planning['planifie'] && empty($events_jour) && $conge === null
+                             && empty($planning['ferie_chome'])),
             'complet'    => ($travaille > 0 && $ouvertes === 0),
             'heures_sup' => max(0, $travaille - (int) $planning['minutes']),
             // Cette journée appelle-t-elle une justification du salarié ?
@@ -3423,7 +3578,10 @@ class DolipointageEvent
                     }
                 }
 
-                $ferie   = dolipointage_jour_ferie($jour);
+                // LE JOUR CHÔMÉ, ET NON LE JOUR FÉRIÉ. Un 14 juillet que
+                // l'atelier travaille est un jour ouvré : l'absence y garde
+                // son sens, et le rappel doit la dire.
+                $ferie   = dolipointage_ferie_chome($jour);
                 $vrai_pl = ($calc['source'] === 'planning' && !empty($calc['planifie']));
 
                 if ($vrai_pl && $calc['conge'] === null && !$ferie) {
@@ -3527,10 +3685,14 @@ class DolipointageEvent
 
         $dt_txt = dol_print_date(dol_now(), '%Y-%m-%d %H:%M:%S');
 
-        if (dolipointage_jour_ferie($jour)) {
+        // UN FÉRIÉ CHÔMÉ SEULEMENT. Si l'atelier travaille ce jour-là, le
+        // silence de la pointeuse mérite la même alerte que n'importe quel
+        // autre jour ouvré — c'est la raison d'être du réglage des jours
+        // chômés, bien plus que l'affichage.
+        if (dolipointage_ferie_chome($jour)) {
             dolipointage_etat_cle_ecrire($this->db, DOLIPOINTAGE_CLE_ETAT_MUETTE,
                 ['jour' => $jour, 'dt' => $dt_txt, 'resultat' => 'ferie']);
-            $this->output = 'Jour férié : pas de contrôle de la pointeuse.';
+            $this->output = 'Jour férié chômé : pas de contrôle de la pointeuse.';
             return 0;
         }
 

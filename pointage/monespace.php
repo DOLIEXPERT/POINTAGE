@@ -414,6 +414,9 @@ foreach ($recap['days'] as $ymd => $j) {
     elseif ($repos)                   { $cls = 'me-repos'; }
     elseif ($j['futur'])              { $cls = 'me-fut'; }
     elseif ($j['statut'] === 'conge') { $cls = 'me-cg'; }
+    elseif ($j['statut'] === 'ferie_chome')     { $cls = 'me-ferie'; }
+    elseif ($j['statut'] === 'ferie_travaille') { $cls = 'me-pres'; }
+    elseif ($j['statut'] === 'solidarite')      { $cls = 'me-pres'; }
     elseif ($j['statut'] === 'absent'){ $cls = 'me-abs'; }
     elseif ($j['statut'] === 'retard'){ $cls = 'me-ret'; }
 
@@ -422,6 +425,9 @@ foreach ($recap['days'] as $ymd => $j) {
     elseif ($repos)                    { $lib = 'Repos'; }
     elseif ($j['futur'])               { $lib = 'À venir'; }
     elseif ($j['statut'] === 'conge')  { $lib = 'Congé'; }
+    elseif ($j['statut'] === 'ferie_chome')     { $lib = 'Férié chômé'; }
+    elseif ($j['statut'] === 'ferie_travaille') { $lib = 'Férié travaillé'; }
+    elseif ($j['statut'] === 'solidarite')      { $lib = 'Journée de solidarité'; }
     elseif ($j['statut'] === 'absent') { $lib = 'Absent'; }
     elseif ($j['statut'] === 'retard') { $lib = '⚠ Retard'; }
     elseif ($j['statut'] === 'present'){ $lib = '✓ Présent'; }
