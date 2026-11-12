@@ -1748,23 +1748,47 @@ function dolipointage_tranches(array $days, array $complement = [], $periode = n
         // c'est lui qui empêche le double paiement, et quatre formulations
         // différentes dans quatre documents seraient quatre occasions de se
         // tromper.
-        // UNE SEMAINE À CHEVAL SANS AUCUNE HEURE NE DIT RIEN. Novembre 2026
-        // commence un dimanche : sans ce test, le document annoncerait un
-        // rattachement pour une semaine où personne n'a travaillé. Une mise en
-        // garde qui paraît sans objet cesse d'être lue.
-        if ($a_cheval && $t['minutes'] == 0) {
-            $t['court'] = '';
-        } elseif ($a_cheval && !$a_moi) {
-            $t['court'] = 'tranches portées sur ' . dolipointage_mois_libelle($porte_par);
+        // CE QUI DÉCIDE DE LA MENTION : CE QUE *CE* MOIS APPORTE À LA SEMAINE,
+        // et non les heures de la semaine entière.
+        //
+        // DÉFAUT MESURÉ À LA RECETTE DU 12/11/2026, et c'est exactement celui
+        // que ce test devait empêcher. Novembre 2026 commence un dimanche : la
+        // semaine du 26/10 au 01/11 n'apporte à novembre que ce dimanche, zéro
+        // heure. Mais la semaine ENTIÈRE en a — celles d'octobre —, donc le
+        // premier critère ne déclenchait pas, et le document annonçait
+        // « tranches portées sur octobre 2026 » sur une ligne à 0h 00min. La
+        // mention était vraie et illisible : elle se lit comme une erreur.
+        //
+        // LE RAISONNEMENT JUSTE PART DU LECTEUR. La mention ne sert qu'à une
+        // chose : prévenir celui qui paie CE mois que des heures DE CE MOIS
+        // sont comptées dans la tranche d'un autre. Si ce mois n'apporte
+        // aucune heure à la semaine, rien n'est en jeu pour lui, et il n'y a
+        // rien à dire. Le mois voisin, lui, portera la semaine et le dira.
+        if ($a_cheval && !$a_moi) {
+            $t['court'] = ($sem['minutes_mois'] > 0)
+                ? 'tranches portées sur ' . dolipointage_mois_libelle($porte_par)
+                : '';
         } elseif ($a_cheval) {
-            $bouts = 'semaine entière : ' . dolipointage_format_duration($t['minutes']);
-            $tr    = dolipointage_tranches_court($t);
-            $t['court'] = $tr === '' ? $bouts : $bouts . ' · ' . $tr;
+            // Le mois porte la semaine : il annonce les heures entières, pour
+            // qu'on ne cherche pas à retrouver la tranche depuis la seule
+            // partie visible. Rien à dire si la semaine est vide partout.
+            if ($t['minutes'] == 0) {
+                $t['court'] = '';
+            } else {
+                $bouts = 'semaine entière : ' . dolipointage_format_duration($t['minutes']);
+                $tr    = dolipointage_tranches_court($t);
+                $t['court'] = $tr === '' ? $bouts : $bouts . ' · ' . $tr;
+            }
         } else {
             $t['court'] = dolipointage_tranches_court($t);
         }
 
-        if ($a_cheval && $t['minutes'] > 0) {
+        // L'ENCADRÉ NOMME EXACTEMENT LES SEMAINES QUI PORTENT UNE MENTION SUR
+        // LEUR LIGNE. Lier les deux à la même condition est ce qui garantit
+        // qu'ils ne se contrediront pas : c'est leur désaccord qui a produit
+        // le défaut du 12/11, l'encadré nommant une semaine que sa ligne
+        // n'annonçait pas.
+        if ($a_cheval && $t['court'] !== '') {
             $cheval[$lundi] = $t;
         }
 
