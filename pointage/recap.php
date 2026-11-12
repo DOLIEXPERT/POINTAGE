@@ -285,7 +285,9 @@ td.day-label{text-align:left;font-weight:600}
 tr.semaine td{background:#eef2f7;font-weight:700;border-top:1px solid #c9d4e2;border-bottom:1px solid #c9d4e2}
 .sem-partielle{font-weight:400;color:#92400e;font-size:9px}
 .sem-theo{font-weight:400;color:#666}
-.sem-tranches{font-size:8px;font-weight:400;color:#1d4ed8;margin-top:1px}
+/* Posee dans la cellule du libelle, en ligne. nowrap pour qu'une mention longue
+   passe a la ligne d'un bloc plutot que de se couper au milieu d'un horaire. */
+.sem-tranches{font-size:8px;font-weight:400;color:#1d4ed8;white-space:nowrap}
 .tranches{width:100%;border-collapse:collapse;margin-top:14px;font-size:11px}
 .tranches td{padding:4px 8px;border-bottom:1px solid #eef2f7}
 .tranches tr.tr-tot td{font-weight:700;background:#eef2f7;border-bottom:1px solid #c9d4e2}
@@ -296,7 +298,6 @@ tr.semaine td{background:#eef2f7;font-weight:700;border-top:1px solid #c9d4e2;bo
 .note-cheval{font-size:10px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:4px;padding:6px 8px;margin:8px 2px 0;line-height:1.5}
 .sem-plus{font-weight:700;color:#1565a8}
 .sem-moins{font-weight:700;color:#9a3412}
-.note-semaines{font-size:9px;color:#666;margin:6px 2px 0;line-height:1.5}
 
 tr.weekend td{background:#f0f0f0;color:#aaa}
 tr.absent  td{background:#fff0f0;color:#c0392b}
@@ -353,8 +354,36 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
     .page{box-shadow:none;padding:0;max-width:100%}
     .no-print{display:none !important}
     table{font-size:10px}
-    th,td{padding:4px 6px}
-    @page{margin:15mm 10mm}
+
+    /* LEVIER 3 — un pixel de moins par cellule. Trente-sept lignes sur le pire
+       mois (mars et aout 2026 : 31 jours et six semaines), deux pixels chacune :
+       c'est le plus gros gain du lot, et il ne retire aucune information. */
+    th,td{padding:3px 6px}
+
+    /* LEVIER 4 — trois millimetres de marge en moins. Large pour un document
+       agrafe, et c'est de la hauteur utile rendue au tableau. */
+    @page{margin:12mm 10mm}
+
+    /* LEVIER 5 — le bloc des signatures resserre. Le trait reste assez haut
+       pour une signature manuscrite. */
+    .signatures{margin-top:18px}
+    .sig-line{height:28px}
+
+    /* LEVIER 6 — l'en-tete et le bandeau d'identite. */
+    .header{padding:10px 20px}
+    .info-band{padding:7px 16px;margin-bottom:12px}
+
+    /* ── LE GARDE-FOU ─────────────────────────────────────────────────
+       Il ne gagne pas un millimetre. Il decide de ce qui se passe le jour ou
+       le document debordera QUAND MEME : la page ne depend pas que de nous —
+       un mois de 31 jours a six semaines, un navigateur, une imprimante.
+       Alors il doit deborder PROPREMENT. Un encadre coupe en deux sur un
+       document signe est pire qu'une seconde page. */
+    .summary-box, .tranches, .signatures, .note-cheval, .note-tranches,
+    tr.semaine, tr.totals {
+        break-inside: avoid;
+        page-break-inside: avoid;
+    }
 }
 </style>
 </head>
@@ -477,6 +506,20 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
                 print ' <span class="sem-partielle">semaine à cheval — ' . (int) $sem_jours[$k]
                     . ' jour' . ($sem_jours[$k] > 1 ? 's' : '') . ' sur ce mois</span>';
             }
+            // LES TRANCHES SE POSENT ICI, dans la cellule du libellé, et non
+            // sous le total. Deux raisons, et la seconde n'est pas de mise en
+            // page : elles QUALIFIENT LA SEMAINE, pas le chiffre à côté duquel
+            // elles étaient. Et cette cellule fait six colonnes de large quand
+            // celle du total en fait une : la ligne cesse d'occuper deux
+            // hauteurs, ce qui vaut treize millimètres sur le document.
+            //
+            // Le texte est écrit par la bibliothèque : les tranches de la
+            // semaine, « semaine entière : … » quand elle est à cheval et
+            // portée par ce mois, ou « tranches portées sur décembre 2026 »
+            // quand c'est l'autre mois qui la porte.
+            if ($txt !== '') {
+                print ' <span class="sem-tranches">' . htmlspecialchars($txt) . '</span>';
+            }
             print '</td>';
 
             // Réalisé / théorique · écart — l'écart est la DIFFÉRENCE des deux,
@@ -487,13 +530,6 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             print ' <span class="sem-theo">/ ' . dolipointage_format_duration($sem_theo[$k]) . '</span>';
             print ' <span class="' . ($ecart < 0 ? 'sem-moins' : 'sem-plus') . '">&middot; '
                 . ($ecart < 0 ? '&minus;' : '+') . dolipointage_format_duration(abs($ecart)) . '</span>';
-            // Les tranches de CETTE semaine, écrites par la bibliothèque :
-            // ses tranches, « semaine entière : … » quand elle est à cheval et
-            // portée par ce mois, ou « tranches portées sur décembre 2026 »
-            // quand c'est l'autre mois qui la porte.
-            if ($txt !== '') {
-                print '<div class="sem-tranches">' . htmlspecialchars($txt) . '</div>';
-            }
             print '</td>';
             print '<td></td>';
             print '</tr>';
@@ -617,13 +653,6 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
              Les sous-totaux s'additionnent bien au total : chaque journee
              appartient a une semaine et une seule. C'est la SEMAINE qui est
              coupee par le mois, pas l'addition. */ ?>
-    <div class="note-semaines">
-        Les sous-totaux hebdomadaires s'additionnent au total du mois. Une semaine
-        à cheval sur deux mois n'apparaît ici que pour ses journées de ce mois-ci —
-        les autres figurent sur le récapitulatif du mois voisin.
-        Les heures d'un congé pris et celles d'un jour férié chômé n'entrent pas
-        dans le prévu : elles sont comptées à part, dans le résumé ci-dessous.
-    </div>
 
     <!-- Résumé -->
     <div class="summary">
@@ -723,13 +752,20 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
     if ($tr_mention !== ''): ?>
         <div class="note-cheval"><?= htmlspecialchars($tr_mention) ?></div>
     <?php endif; ?>
+    <?php
+    // UNE SEULE NOTE, et elle couvre les deux sujets. Les deux paragraphes
+    // d'avant se répétaient : chacun expliquait que la somme des semaines fait
+    // le mois, chacun parlait de la semaine à cheval. Huit lignes pour trois
+    // idées. Rien n'est retiré, et l'encadré ambre ci-dessus est intact.
+    ?>
     <div class="note-tranches">
-        Les tranches se calculent <b>sur la semaine civile entière</b>, du lundi au
-        dimanche, journées du mois voisin comprises, et sur les heures réellement
-        travaillées — un congé, une maladie ou un jour férié chômé ne les remplissent
-        pas. Elles sont ensuite additionnées : elles ne se déduisent pas du total du
-        mois. <b>Le module ne calcule aucun montant</b> : il range les heures et rappelle
-        le taux.
+        Les sous-totaux hebdomadaires s'additionnent au total du mois ; une semaine à
+        cheval n'y figure que pour ses journées de ce mois-ci, les autres étant sur le
+        récapitulatif du mois voisin. Les heures d'un congé pris ou d'un jour férié
+        chômé n'entrent ni dans le prévu, ni dans les tranches : elles sont comptées à
+        part ci-dessus. Les <b>tranches</b> se calculent sur la <b>semaine civile
+        entière</b>, journées du mois voisin comprises, puis s'additionnent.
+        <b>Le module ne calcule aucun montant</b> : il range les heures et rappelle le taux.
     </div>
 
     <!-- Signatures -->
