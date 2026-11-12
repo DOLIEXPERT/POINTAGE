@@ -215,6 +215,18 @@ foreach ($recap['days'] as $date_d => $j) {
         'retard'    => $j['retard'],
         'scenario'  => $j['scenario'],
         'conge'     => $j['conge'],
+        // CE TABLEAU EST UNE LISTE BLANCHE, et c'est ce qui a produit le défaut
+        // du 12/11/2026 : la ligne du jour affichait « (non payé) » sur un jour
+        // payé. Non pas parce qu'elle lisait mal le réglage, mais parce que la
+        // clé n'arrivait pas jusqu'ici — et une clé absente, empty() la lit
+        // comme fausse, donc comme « non payé ». Le compteur du mois, lui,
+        // lisait le récapitulatif directement et disait vrai : deux chiffres
+        // contradictoires sur le même document.
+        //
+        // Toute nouvelle donnée de journée affichée par ce document doit être
+        // ajoutée ICI. Le classeur et le CSV lisent $recap['days'] sans copie,
+        // ce qui explique qu'eux n'aient jamais eu le défaut.
+        'ferie_paye' => !empty($j['ferie_paye']),
         'hsup_a_justifier'   => !empty($j['hsup_justifiable']),
         'hsup_explique'      => isset($justifs[$date_d]['HSUP']),
         'retard_a_justifier' => !empty($j['retard_justifiable']),
