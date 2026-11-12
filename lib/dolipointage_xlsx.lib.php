@@ -315,7 +315,7 @@ function dpx_feuille_synthese($ws, array $d, array $c)
     $r   = 7;
     $tot = ['jp' => 0, 'theo' => 0, 'reel' => 0, 'abs' => 0, 'cong' => 0, 'ret' => 0, 'sup' => 0,
             'fer_paye' => 0, 'fer_npaye' => 0, 'fer_trav' => 0,
-            'c25' => 0, 's25' => 0, 's50' => 0];
+            'tr_min' => 0, 'c25' => 0, 's25' => 0, 's50' => 0];
     $defaut_present = false;
 
     foreach ($d['employes'] as $i => $e) {
@@ -360,6 +360,7 @@ function dpx_feuille_synthese($ws, array $d, array $c)
         // Les refaire ici sur le total de la colonne donnerait un résultat sans
         // aucun sens : la semaine est l'unité légale, jamais le mois.
         $tr_e = $e['tranches']['mois'] ?? [];
+        $tot['tr_min'] += (int) ($tr_e['minutes'] ?? 0);
         $tot['c25'] += (int) ($tr_e['c25'] ?? 0);
         $tot['s25'] += (int) ($tr_e['s25'] ?? 0);
         $tot['s50'] += (int) ($tr_e['s50'] ?? 0);
@@ -407,7 +408,10 @@ function dpx_feuille_synthese($ws, array $d, array $c)
         ['Heures fériées chômées NON PAYÉES', (int) $tot['fer_npaye']],
         ['Heures fériées travaillées',        (int) $tot['fer_trav']],
         // Les trois tranches, SOUS les lignes des fériés : ne pas déplacer ce
-        // qui a été recetté le 12/11 épargne une relecture complète.
+        // qui a été recetté le 12/11 épargne une relecture complète. Précédées
+        // de leur base, qui n'est PAS le réalisé du mois : elle ne compte que
+        // les semaines rattachées, journées du mois voisin comprises.
+        ['Heures des semaines rattachées à ce mois', (int) $tot['tr_min']],
         [$tr_lib['c25'], (int) $tot['c25']],
         [$tr_lib['s25'], (int) $tot['s25']],
         [$tr_lib['s50'], (int) $tot['s50']],
@@ -717,9 +721,13 @@ function dpx_feuille_employe($ws, array $e, array $d, array $c)
         ['dont fériés chômés PAYÉS',     (int) ($rc['minutes_feries_chomees_payees'] ?? 0)],
         ['dont fériés chômés NON PAYÉS', (int) ($rc['minutes_feries_chomees_non_payees'] ?? 0)],
         ['dont fériés travaillés',       (int) ($rc['minutes_feries_travaillees'] ?? 0)],
-        // Les tranches du mois : la somme de celles des semaines ci-dessus.
-        // Elles décomposent le RÉALISÉ de la ligne TOTAL, pas le prévu — d'où
-        // « dont », qui dit qu'elles y sont déjà et ne s'y ajoutent pas.
+        // Les tranches du mois, précédées de leur base. Cette base n'est PAS
+        // le réalisé de la ligne TOTAL : elle ne compte que les semaines
+        // rattachées à ce mois, et elle inclut leurs journées du mois voisin.
+        // Elle peut donc dépasser le TOTAL, et c'est pour cela qu'elle porte
+        // son propre nom — sinon les trois lignes « dont » se rapporteraient
+        // au mauvais chiffre.
+        ['Heures des semaines rattachées à ce mois', (int) $tr_mois['minutes']],
         [$tr_lib['c25'], (int) $tr_mois['c25']],
         [$tr_lib['s25'], (int) $tr_mois['s25']],
         [$tr_lib['s50'], (int) $tr_mois['s50']],
@@ -756,8 +764,8 @@ function dpx_feuille_employe($ws, array $e, array $d, array $c)
     }
     dpx_style($ws, 'J8:J' . $der, ['borders' => ['right' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => $c['gris_bord']]]]]);
 
-    // Légende — sous les six lignes « dont », et non collée au TOTAL.
-    $n = $der + 8;
+    // Légende — sous les sept lignes qui suivent le TOTAL.
+    $n = $der + 9;
     $ws->setCellValue('A' . $n, 'Prévu : n\'est compté que ce qui entre dans le total du mois (ni les congés pris, ni les jours fériés chômés, ni les journées à venir). '
         . 'Écart = réalisé − prévu, absences comprises : la somme des jours fait la semaine, celle des semaines fait le mois. '
         . 'Les tranches se calculent sur la semaine civile entière — journées du mois voisin comprises — sur les heures '

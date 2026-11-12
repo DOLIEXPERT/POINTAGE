@@ -453,47 +453,63 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             $sem_jours[$k]++;
         }
         $sem_precedente = null;
+
+        // ── LA LIGNE DE SEMAINE, ÉCRITE UNE SEULE FOIS ──────────────────
+        //
+        // Elle était dupliquée : une fois avant la première ligne de la
+        // semaine suivante, une fois après la dernière ligne du tableau. Le
+        // 12/11/2026, j'ai ajouté les tranches à la première et pas à la
+        // seconde : la DERNIÈRE semaine de chaque mois n'affichait donc aucune
+        // tranche, alors que le mois les comptait. Sur octobre, un lecteur qui
+        // additionnait les lignes trouvait 8h10 et lisait 11h28 dans le bloc.
+        //
+        // Deux rendus du même objet, c'est deux occasions de diverger — la
+        // troisième fois cette semaine. Il n'en reste qu'un.
+        $ligne_semaine_html = function ($k) use ($sem_minutes, $sem_theo, $sem_jours, $sem_fin, $tranches) {
+            $ecart = $sem_minutes[$k] - $sem_theo[$k];
+            $txt   = isset($tranches['semaines'][$k]['court']) ? $tranches['semaines'][$k]['court'] : '';
+
+            print '<tr class="semaine">';
+            print '<td class="day-label" colspan="6">Semaine du ' . dol_print_date(strtotime($k), 'day')
+                . ' au ' . dol_print_date(strtotime($sem_fin[$k]), 'day');
+            // 7 jours attendus ; moins, c'est que le mois coupe la semaine.
+            if ($sem_jours[$k] < 7) {
+                print ' <span class="sem-partielle">semaine à cheval — ' . (int) $sem_jours[$k]
+                    . ' jour' . ($sem_jours[$k] > 1 ? 's' : '') . ' sur ce mois</span>';
+            }
+            print '</td>';
+
+            // Réalisé / théorique · écart — l'écart est la DIFFÉRENCE des deux,
+            // comme le solde du mois, et non la somme des écarts journaliers :
+            // une journée travaillée hors planning compte dans le réalisé sans
+            // porter d'écart propre.
+            print '<td>' . dolipointage_format_duration($sem_minutes[$k]);
+            print ' <span class="sem-theo">/ ' . dolipointage_format_duration($sem_theo[$k]) . '</span>';
+            print ' <span class="' . ($ecart < 0 ? 'sem-moins' : 'sem-plus') . '">&middot; '
+                . ($ecart < 0 ? '&minus;' : '+') . dolipointage_format_duration(abs($ecart)) . '</span>';
+            // Les tranches de CETTE semaine, écrites par la bibliothèque :
+            // ses tranches, « semaine entière : … » quand elle est à cheval et
+            // portée par ce mois, ou « tranches portées sur décembre 2026 »
+            // quand c'est l'autre mois qui la porte.
+            if ($txt !== '') {
+                print '<div class="sem-tranches">' . htmlspecialchars($txt) . '</div>';
+            }
+            print '</td>';
+            print '<td></td>';
+            print '</tr>';
+        };
         ?>
         <?php foreach ($jours_data as $i_jr => $jr): ?>
             <?php
             // Le sous-total se pose AVANT la première ligne de la semaine
             // suivante, et après la dernière ligne du tableau.
-            if ($sem_precedente !== null && $jr['sem_cle'] !== $sem_precedente):
-                $k = $sem_precedente;
+            // Le sous-total se pose AVANT la première ligne de la semaine
+            // suivante, et après la dernière ligne du tableau. Deux appels, un
+            // seul rendu.
+            if ($sem_precedente !== null && $jr['sem_cle'] !== $sem_precedente) {
+                $ligne_semaine_html($sem_precedente);
+            }
             ?>
-                <tr class="semaine">
-                    <td class="day-label" colspan="6">Semaine du <?= dol_print_date(strtotime($k), 'day') ?>
-                        au <?= dol_print_date(strtotime($sem_fin[$k]), 'day') ?><?php
-                        // 7 jours attendus ; moins, c'est que le mois coupe la semaine.
-                        if ($sem_jours[$k] < 7): ?> <span class="sem-partielle">semaine à cheval — <?= (int) $sem_jours[$k] ?> jour<?= $sem_jours[$k] > 1 ? 's' : '' ?> sur ce mois</span><?php endif; ?></td>
-                    <?php
-                    // Réalisé / théorique · écart — l'écart est la DIFFÉRENCE des
-                    // deux, comme le solde du mois, et non la somme des écarts
-                    // journaliers : une journée travaillée hors planning compte
-                    // dans le réalisé sans porter d'écart propre.
-                    $sem_ecart = $sem_minutes[$k] - $sem_theo[$k];
-                    ?>
-                    <td><?= dolipointage_format_duration($sem_minutes[$k]) ?>
-                        <span class="sem-theo">/ <?= dolipointage_format_duration($sem_theo[$k]) ?></span>
-                        <span class="<?= $sem_ecart < 0 ? 'sem-moins' : 'sem-plus' ?>">&middot;
-                            <?= $sem_ecart < 0 ? '&minus;' : '+' ?><?= dolipointage_format_duration(abs($sem_ecart)) ?></span>
-                        <?php
-                        // Les tranches de CETTE semaine, et seulement si elle
-                        // dépasse 35 h. C'est la semaine qui est l'unité de
-                        // calcul : la poser ici, à côté de ses propres heures,
-                        // évite qu'on cherche à retrouver le découpage depuis
-                        // le cumul du mois.
-                        // Le texte est écrit par la bibliothèque : tranches de
-                        // la semaine, ou « tranches portées sur décembre 2026 »
-                        // quand elle est à cheval et rattachée à l'autre mois.
-                        $tr_txt = isset($tranches['semaines'][$k]['court']) ? $tranches['semaines'][$k]['court'] : '';
-                        if ($tr_txt !== ''): ?>
-                            <div class="sem-tranches"><?= htmlspecialchars($tr_txt) ?></div>
-                        <?php endif; ?>
-                    </td>
-                    <td></td>
-                </tr>
-            <?php endif; ?>
             <?php $sem_precedente = $jr['sem_cle']; ?>
             <?php
             // Le week-end n'est plus une catégorie : ce qui distingue une ligne,
@@ -583,20 +599,7 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
                 </td>
             </tr>
         <?php endforeach; ?>
-        <?php if ($sem_precedente !== null): $k = $sem_precedente; ?>
-            <tr class="semaine">
-                <td class="day-label" colspan="6">Semaine du <?= dol_print_date(strtotime($k), 'day') ?>
-                    au <?= dol_print_date(strtotime($sem_fin[$k]), 'day') ?><?php
-                    if ($sem_jours[$k] < 7): ?> <span class="sem-partielle">semaine à cheval — <?= (int) $sem_jours[$k] ?> jour<?= $sem_jours[$k] > 1 ? 's' : '' ?> sur ce mois</span><?php endif; ?></td>
-                <?php $sem_ecart = $sem_minutes[$k] - $sem_theo[$k]; ?>
-                <td><?= dolipointage_format_duration($sem_minutes[$k]) ?>
-                    <span class="sem-theo">/ <?= dolipointage_format_duration($sem_theo[$k]) ?></span>
-                    <span class="<?= $sem_ecart < 0 ? 'sem-moins' : 'sem-plus' ?>">&middot;
-                        <?= $sem_ecart < 0 ? '&minus;' : '+' ?><?= dolipointage_format_duration(abs($sem_ecart)) ?></span>
-                </td>
-                <td></td>
-            </tr>
-        <?php endif; ?>
+        <?php if ($sem_precedente !== null) { $ligne_semaine_html($sem_precedente); } ?>
         </tbody>
         <tfoot>
             <tr class="totals">
@@ -693,8 +696,16 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
     $tr_m   = $tranches['mois'];
     ?>
     <table class="tranches">
+        <?php
+        // PAS « Heures travaillées » : ce total ne compte que les semaines
+        // RATTACHÉES à ce mois, et il inclut leurs journées du mois voisin. Sur
+        // octobre 2026 il vaut 206h28 quand le mois réalise 188h06 — deux
+        // chiffres de même nom qui diffèrent de dix-huit heures sur un document
+        // de paie, c'est un piège. Celui-ci est la base des trois tranches, et
+        // leur somme doit lui être égale : c'est l'invariant du bloc.
+        ?>
         <tr class="tr-tot">
-            <td>Heures travaillées</td>
+            <td>Heures des semaines rattachées à ce mois</td>
             <td class="tr-val"><?= dolipointage_format_duration($tr_m['minutes']) ?></td>
         </tr>
         <?php foreach (['c25', 's25', 's50'] as $tr_cle): ?>

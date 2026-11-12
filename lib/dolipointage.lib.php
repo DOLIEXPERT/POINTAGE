@@ -1772,12 +1772,22 @@ function dolipointage_tranches(array $days, array $complement = [], $periode = n
             // Le mois porte la semaine : il annonce les heures entières, pour
             // qu'on ne cherche pas à retrouver la tranche depuis la seule
             // partie visible. Rien à dire si la semaine est vide partout.
+            //
+            // ET SEULEMENT SI CE NOMBRE APPREND QUELQUE CHOSE. Quand la part du
+            // mois fait déjà toute la semaine — le salarié n'a pas travaillé les
+            // journées du mois voisin —, « semaine entière : 40h 12min » répète
+            // le nombre que la ligne affiche à côté. Une mention redondante
+            // apprend au lecteur à ne plus lire les mentions.
             if ($t['minutes'] == 0) {
                 $t['court'] = '';
             } else {
-                $bouts = 'semaine entière : ' . dolipointage_format_duration($t['minutes']);
-                $tr    = dolipointage_tranches_court($t);
-                $t['court'] = $tr === '' ? $bouts : $bouts . ' · ' . $tr;
+                $tr = dolipointage_tranches_court($t);
+                if ($t['minutes'] == $sem['minutes_mois']) {
+                    $t['court'] = $tr;
+                } else {
+                    $bouts = 'semaine entière : ' . dolipointage_format_duration($t['minutes']);
+                    $t['court'] = $tr === '' ? $bouts : $bouts . ' · ' . $tr;
+                }
             }
         } else {
             $t['court'] = dolipointage_tranches_court($t);

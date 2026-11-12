@@ -289,6 +289,15 @@ if ($fk_user_seul > 0) {
     // du mois : 150 h sur un mois ne sont pas 115 h au-delà de 35.
     $tr_mois = $tranches['mois'];
     $tr_lib  = dolipointage_tranches_libelles();
+    // La base des trois tranches, et SON VRAI NOM : ce total ne compte que les
+    // semaines rattachées à ce mois, journées du mois voisin comprises. Il peut
+    // dépasser le réalisé du mois. Sans cette ligne, les trois suivantes ne se
+    // vérifient contre rien.
+    fputcsv($out, ['Heures des semaines rattachées à ce mois', '', '',
+        dolipointage_format_duree((int) $tr_mois['minutes'], $format),
+        '', '', '',
+        (int) $tr_mois['minutes'], '', '',
+    ], $sep);
     foreach (['c25', 's25', 's50'] as $tr_cle) {
         fputcsv($out, [$tr_lib[$tr_cle], '', '',
             dolipointage_format_duree((int) $tr_mois[$tr_cle], $format),
@@ -384,7 +393,9 @@ foreach ($employees as $emp) {
         $recap['nb_retards'],
         dolipointage_format_duree($recap['nb_heures_sup'], $format),
         // Les trois tranches hebdomadaires, cumulées sur le mois pour CE
-        // salarié.
+        // salarié, précédées de leur base — faute de quoi aucune des trois ne
+        // se vérifie.
+        dolipointage_format_duree((int) $tr_emp['minutes'], $format),
         dolipointage_format_duree((int) $tr_emp['c25'], $format),
         dolipointage_format_duree((int) $tr_emp['s25'], $format),
         dolipointage_format_duree((int) $tr_emp['s50'], $format),
@@ -405,6 +416,7 @@ foreach ($employees as $emp) {
     $totaux['theo']      += $recap['total_theorique'];
     $totaux['reel']      += $recap['total_minutes'];
     $totaux['abs']       += $recap['nb_absences'];
+    $totaux['tr_min'] = ($totaux['tr_min'] ?? 0) + (int) $tr_emp['minutes'];
     $totaux['c25'] = ($totaux['c25'] ?? 0) + (int) $tr_emp['c25'];
     $totaux['s25'] = ($totaux['s25'] ?? 0) + (int) $tr_emp['s25'];
     $totaux['s50'] = ($totaux['s50'] ?? 0) + (int) $tr_emp['s50'];
@@ -420,6 +432,7 @@ fputcsv($out, [
     'Employé', 'Login', 'Jours planifiés', 'Source du théorique',
     'Heures théoriques' . $unite, 'Heures réalisées' . $unite, 'Solde' . $unite,
     'Absences', 'Jours de congé', 'Retards', 'Dépassements au planning' . $unite,
+    'Heures des semaines rattachées' . $unite,
     'Contractuelles 35-39h +25%' . $unite, 'Supp. 39-43h +25%' . $unite,
     'Supp. au-dela de 43h +50%' . $unite,
     'Fériés chômés payés' . $unite, 'Fériés chômés non payés' . $unite,
@@ -437,6 +450,7 @@ fputcsv($out, [
     ($solde_total < 0 ? '-' : '+') . dolipointage_format_duree(abs($solde_total), $format),
     $totaux['abs'], $totaux['conges'], $totaux['ret'],
     dolipointage_format_duree($totaux['sup'], $format),
+    dolipointage_format_duree((int) ($totaux['tr_min'] ?? 0), $format),
     dolipointage_format_duree((int) ($totaux['c25'] ?? 0), $format),
     dolipointage_format_duree((int) ($totaux['s25'] ?? 0), $format),
     dolipointage_format_duree((int) ($totaux['s50'] ?? 0), $format),
