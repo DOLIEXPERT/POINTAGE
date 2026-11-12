@@ -1767,6 +1767,33 @@ function dolipointage_ferie_code_paye($code)
 }
 
 /**
+ * La mention « hors X de congés et Y de fériés chômés », ou rien.
+ *
+ * Deux natures d'heures sortent du théorique du mois sans être dues par le
+ * salarié. Les taire laisse un théorique diminué sans explication ; les écrire
+ * deux fois, dans deux styles différents, est pire. D'où une seule phrase.
+ *
+ * @param  int $conge_min Minutes de congés pris
+ * @param  int $ferie_min Minutes de fériés chômés
+ * @return string         Prête à concaténer, vide si les deux sont à zéro
+ */
+function dolipointage_hors_theorique_txt($conge_min, $ferie_min)
+{
+    $bouts = [];
+    if ((int) $conge_min > 0) {
+        $bouts[] = dolipointage_format_duration((int) $conge_min) . ' de congés';
+    }
+    if ((int) $ferie_min > 0) {
+        $bouts[] = dolipointage_format_duration((int) $ferie_min) . ' de fériés chômés';
+    }
+    if (empty($bouts)) {
+        return '';
+    }
+
+    return ' (hors ' . implode(' et ', $bouts) . ')';
+}
+
+/**
  * Ce jour est-il la journée de solidarité de l'atelier ?
  *
  * Elle n'est PAS un jour férié : c'est un jour TRAVAILLÉ, souvent le lundi de

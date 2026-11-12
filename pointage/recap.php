@@ -402,14 +402,18 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
             $sem_minutes[$k] += (int) $jr_s['minutes'];
 
             // Le théorique de la semaine suit EXACTEMENT la règle du mois :
-            // les journées à venir n'y entrent pas, et un congé effectivement
-            // pris en sort — le salarié n'avait pas à faire ces heures.
+            // les journées à venir n'y entrent pas, un congé effectivement pris
+            // en sort, et un jour férié chômé aussi — dans les trois cas le
+            // salarié n'avait pas à faire ces heures.
             //
             // Reproduire cette règle n'est pas un raffinement : sans elle, la
             // somme des théoriques hebdomadaires ne ferait plus le théorique
             // du mois, et le document se contredirait d'une ligne à l'autre.
+            // C'est exactement ce qui a été mesuré le 12/11/2026 sur le
+            // classeur, dont le sous-total avait la même omission.
             $est_conge = (!empty($jr_s['conge']) && (int) $jr_s['minutes'] === 0);
-            if (!$jr_s['futur'] && $jr_s['planifie'] && !$est_conge) {
+            $est_ferie = ($jr_s['statut'] === 'ferie_chome');
+            if (!$jr_s['futur'] && $jr_s['planifie'] && !$est_conge && !$est_ferie) {
                 $sem_theo[$k] += (int) $jr_s['theorique'];
             }
             $sem_jours[$k]++;
@@ -567,6 +571,8 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
         Les sous-totaux hebdomadaires s'additionnent au total du mois. Une semaine
         à cheval sur deux mois n'apparaît ici que pour ses journées de ce mois-ci —
         les autres figurent sur le récapitulatif du mois voisin.
+        Les heures d'un congé pris et celles d'un jour férié chômé n'entrent pas
+        dans le prévu : elles sont comptées à part, dans le résumé ci-dessous.
     </div>
 
     <!-- Résumé -->

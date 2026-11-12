@@ -174,7 +174,9 @@ if ($fk_user_seul > 0) {
     // existent, on n'en ajoute pas.
     //
     // Le théorique suit la règle du mois — ni les journées à venir, ni les
-    // congés pris — sans quoi la somme des semaines ne ferait plus le total.
+    // congés pris, ni les jours fériés chômés — sans quoi la somme des semaines
+    // ne ferait plus le total. L'omission des fériés a été mesurée le
+    // 12/11/2026, sur le classeur Excel qui portait la même.
     $ligne_semaine = function ($cle, $min, $theo, $jours) use ($out, $sep, $format) {
         $fin   = date('Y-m-d', strtotime('sunday this week', strtotime($cle)));
         $ecart = $min - $theo;
@@ -201,7 +203,8 @@ if ($fk_user_seul > 0) {
         $sem_min += (int) $j['minutes'];
 
         $est_conge = (!empty($j['conge']) && (int) $j['minutes'] === 0);
-        if (empty($j['futur']) && !empty($j['planifie']) && !$est_conge) {
+        $est_ferie = (($j['statut'] ?? '') === 'ferie_chome');
+        if (empty($j['futur']) && !empty($j['planifie']) && !$est_conge && !$est_ferie) {
             $sem_theo += (int) $j['theorique'];
         }
         $sem_jours++;

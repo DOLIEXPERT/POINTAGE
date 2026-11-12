@@ -626,6 +626,9 @@ if ($vue === 'employe') {
     $tot_reel  = (int) $recap_v['total_minutes'];
     $tot_theo  = (int) $recap_v['total_theorique'];
     $tot_conge = (int) $recap_v['minutes_conges'];
+    // Les heures fériées chômées ont quitté le théorique, comme les congés. Un
+    // théorique diminué sans un mot sur la raison se lit comme une erreur.
+    $tot_ferie = (int) ($recap_v['minutes_feries_chomees'] ?? 0);
     $solde     = $tot_reel - $tot_theo;
 
     // Un jour à venir n'entre dans aucun cumul (getRecapMensuel, « if
@@ -639,7 +642,7 @@ if ($vue === 'employe') {
         . 'Total du mois' . ($mois_en_cours ? ' <span style="font-weight:400;color:#666">— arrêté à aujourd\'hui</span>' : '')
         . '<br><span style="font-weight:400;font-size:11px;color:#666">Théorique planifié : '
         . dolipointage_format_duration($tot_theo)
-        . ($tot_conge > 0 ? ' (hors ' . dolipointage_format_duration($tot_conge) . ' de congés)' : '')
+        . dolipointage_hors_theorique_txt($tot_conge, $tot_ferie)
         . '</span></td>';
     print '<td class="pl-jour-cell">' . dolipointage_format_duration($tot_reel) . '</td>';
     print '<td class="pl-jour-cell"><span style="color:'

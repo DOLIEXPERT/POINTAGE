@@ -183,8 +183,23 @@ function dpx_jour_compte(array $j)
     $futur      = !empty($j['futur']);
     $hors_suivi = ($j['statut'] === 'hors_suivi');
     $est_conge  = (!empty($j['conge']) && (int) $j['minutes'] === 0);
+    // UN FÉRIÉ CHÔMÉ SORT DU COMPTE COMME UN CONGÉ, et pour la même raison :
+    // ces heures restaient dues sans avoir à être faites.
+    //
+    // DÉFAUT MESURÉ À LA RECETTE DU 12/11/2026. Cette fonction reproduisait la
+    // règle du moteur, mais ne connaissait que les congés : la ligne du 11/11
+    // affichait « Férié chômé » suivi de « −7h50 », qui se lit comme un déficit
+    // à rattraper — précisément ce que tout ce lot sert à supprimer. Et comme
+    // le sous-total de la semaine passe par la même fonction, la semaine 46 ne
+    // bougeait pas non plus.
+    //
+    // LE STATUT SUFFIT, et c'est voulu : un jour férié que le salarié a badgé
+    // vaut « ferie_travaille », son prévu reste compté, et son écart garde un
+    // sens puisque la journée a bien été travaillée.
+    $est_ferie  = (($j['statut'] ?? '') === 'ferie_chome');
 
-    $theo = (!$futur && !$hors_suivi && !empty($j['planifie']) && !$est_conge) ? (int) $j['theorique'] : 0;
+    $theo = (!$futur && !$hors_suivi && !empty($j['planifie']) && !$est_conge && !$est_ferie)
+        ? (int) $j['theorique'] : 0;
     $reel = (!$futur && !$hors_suivi) ? (int) $j['minutes'] : 0;
 
     return ['theo' => $theo, 'reel' => $reel, 'ecart' => $reel - $theo];
@@ -662,6 +677,34 @@ function dpx_feuille_employe($ws, array $e, array $d, array $c)
     $ws->getRowDimension($r)->setRowHeight(22);
     $der = $r;
 
+    // ── OÙ SONT PASSÉES SES HEURES FÉRIÉES ──────────────────────────────
+    //
+    // Elles ont quitté le prévu du mois, comme les congés : sans ces lignes,
+    // l'onglet du salarié montrerait un prévu diminué sans dire de combien ni
+    // pourquoi, et la seule réponse serait sur un autre onglet, tous salariés
+    // confondus. Un document doit se suffire à lui-même.
+    //
+    // Les trois paraissent même à zéro, et dans le même ordre que sur la
+    // Synthèse, le CSV et le récapitulatif imprimé : une seule convention sur
+    // les quatre documents.
+    $rf = $der + 1;
+    foreach ([
+        ['dont fériés chômés PAYÉS',     (int) ($rc['minutes_feries_chomees_payees'] ?? 0)],
+        ['dont fériés chômés NON PAYÉS', (int) ($rc['minutes_feries_chomees_non_payees'] ?? 0)],
+        ['dont fériés travaillés',       (int) ($rc['minutes_feries_travaillees'] ?? 0)],
+    ] as $lf) {
+        $ws->setCellValue('A' . $rf, $lf[0]);
+        $ws->mergeCells('A' . $rf . ':D' . $rf);
+        $ws->setCellValue('E' . $rf, dpx_duree($lf[1]));
+        $ws->setCellValue('H' . $rf, dpx_centiemes($lf[1]));
+        $ws->getStyle('E' . $rf)->getNumberFormat()->setFormatCode(DPX_FMT_HM);
+        $ws->getStyle('H' . $rf)->getNumberFormat()->setFormatCode(DPX_FMT_C);
+        dpx_style($ws, 'A' . $rf . ':K' . $rf, ['font' => ['color' => ['rgb' => $c['bleu']]]]);
+        dpx_style($ws, 'A' . $rf, ['alignment' => ['horizontal' => Alignment::HORIZONTAL_LEFT, 'indent' => 1]]);
+        dpx_style($ws, 'E' . $rf . ':J' . $rf, ['alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT]]);
+        $rf++;
+    }
+
     // Formats et alignements
     $ws->getStyle('B9:B' . $der)->getNumberFormat()->setFormatCode(DPX_FMT_DATE);
     $ws->getStyle('E9:F' . $der)->getNumberFormat()->setFormatCode(DPX_FMT_HM);
@@ -682,9 +725,9 @@ function dpx_feuille_employe($ws, array $e, array $d, array $c)
     }
     dpx_style($ws, 'J8:J' . $der, ['borders' => ['right' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => $c['gris_bord']]]]]);
 
-    // Légende
-    $n = $der + 2;
-    $ws->setCellValue('A' . $n, 'Prévu : n\'est compté que ce qui entre dans le total du mois (ni les congés pris, ni les journées à venir). '
+    // Légende — sous les trois lignes des jours fériés, et non collée au TOTAL.
+    $n = $der + 5;
+    $ws->setCellValue('A' . $n, 'Prévu : n\'est compté que ce qui entre dans le total du mois (ni les congés pris, ni les jours fériés chômés, ni les journées à venir). '
         . 'Écart = réalisé − prévu, absences comprises : la somme des jours fait la semaine, celle des semaines fait le mois.');
     $ws->mergeCells('A' . $n . ':K' . $n);
     dpx_style($ws, 'A' . $n, ['font' => ['italic' => true, 'size' => 9, 'color' => ['rgb' => $c['gris_texte']]],
