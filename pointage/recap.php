@@ -296,6 +296,17 @@ tr.semaine td{background:#eef2f7;font-weight:700;border-top:1px solid #c9d4e2;bo
 .tranches tr.tr-dont td.tr-val{color:#1d4ed8}
 .note-tranches{font-size:9px;color:#666;margin:6px 2px 0;line-height:1.5}
 .note-cheval{font-size:10px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:4px;padding:6px 8px;margin:8px 2px 0;line-height:1.5}
+
+/* ── Les deux pages ──────────────────────────────────────────
+   Les reperes ne paraissent QU'A L'IMPRESSION : a l'ecran le document est
+   continu, et annoncer « page 1 sur 2 » sur une page qui defile serait faux.
+   Chrome n'implemente pas les boites de marge CSS : un numero de page
+   automatique est impossible. Ces deux mentions sont vraies par CONSTRUCTION,
+   la structure etant toujours detail puis synthese. */
+.repere-page{display:none}
+.synthese-entete{display:none}
+.synthese-qui{font-size:13px;font-weight:700;color:#1B3A6B}
+.synthese-qui span{font-weight:400;color:#555;margin-left:8px}
 .sem-plus{font-weight:700;color:#1565a8}
 .sem-moins{font-weight:700;color:#9a3412}
 
@@ -372,6 +383,25 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
     /* LEVIER 6 — l'en-tete et le bandeau d'identite. */
     .header{padding:10px 20px}
     .info-band{padding:7px 16px;margin-bottom:12px}
+
+    /* ── LA COUPURE CHOISIE ───────────────────────────────────────────
+       La synthese part d'un seul morceau a la page suivante des qu'elle ne
+       tient plus sous le tableau. Le tableau n'est donc jamais coupe : 219 mm
+       pour 31 jours, 224 avec une sixieme semaine, contre 273 disponibles. */
+    .bloc-synthese{break-inside: avoid; page-break-inside: avoid}
+
+    /* Les deux reperes de page, et l'identite en tete de la page 2. */
+    .repere-page{display:block;font-size:9px;color:#888;text-align:right;margin-top:6px}
+    .synthese-entete{display:flex;justify-content:space-between;align-items:baseline;
+        border-bottom:1px solid #c5d3e8;padding-bottom:4px;margin-bottom:4px}
+    .synthese-entete .repere-page{margin-top:0;order:2}
+
+    /* LE VERROU DU TFOOT. Chrome ne repete pas la ligne TOTAL ici — verifie le
+       13/11/2026 sur octobre, elle ne sort qu'une fois — mais rien ne le
+       garantit : un tfoot est un table-footer-group, et un navigateur a le
+       droit de le repeter sur chaque page. Un total en double sur un document
+       de paie est pire qu'une seconde page. On le fixe. */
+    tfoot{display:table-row-group}
 
     /* ── LE GARDE-FOU ─────────────────────────────────────────────────
        Il ne gagne pas un millimetre. Il decide de ce qui se passe le jour ou
@@ -649,10 +679,40 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
         </tfoot>
     </table>
 
-    <?php /* La phrase qui evite qu'on prenne une troncature pour une erreur.
-             Les sous-totaux s'additionnent bien au total : chaque journee
-             appartient a une semaine et une seule. C'est la SEMAINE qui est
-             coupee par le mois, pas l'addition. */ ?>
+    <?php
+    // ── POURQUOI CE DOCUMENT FAIT DEUX PAGES, ET POURQUOI C'EST ASSUMÉ ──
+    //
+    // MESURE DU 13/11/2026, déduite de la CSS : le tableau d'un mois de
+    // 31 jours occupe 219 mm avec son en-tête, la synthèse 158 mm. Une page A4
+    // à 12 mm de marges en offre 273. Les deux ensemble, 377 mm, ne tiennent
+    // pas — et il manque 104 mm, pas trois.
+    //
+    // Pour tout faire entrer il faudrait descendre les lignes de jour de 5 mm
+    // à 1,7 mm, soit une police de quatre pixels, avec quatre horaires, un
+    // total, un écart et un statut par ligne. Un document de paie que personne
+    // ne peut lire ne vaut pas mieux qu'un document de deux pages.
+    //
+    // DONC DEUX PAGES, MAIS LA COUPURE EST CHOISIE. Sans ce bloc, le navigateur
+    // coupait le mois en deux — le 25 sur la page 1, le 26 sur la page 2 —, ce
+    // qui est la seule frontière qui ne se lit pas. Elle tombe désormais entre
+    // le DÉTAIL et la SYNTHÈSE, qui sont deux lectures différentes.
+    //
+    // break-inside sur le bloc entier, et non une coupure forcée : si un jour
+    // la synthèse tenait sous le tableau, rien ne se forcerait.
+    ?>
+    <div class="repere-page">Page 1 sur 2 — détail du mois</div>
+
+    <div class="bloc-synthese">
+    <?php
+    // LA PAGE 2 PORTE LES SIGNATURES : elle doit dire de qui elle parle. Sans
+    // ce rappel, elle commençait par des encadrés anonymes, et un document
+    // signé dont la page de signature ne nomme personne ne vaut rien.
+    ?>
+    <div class="synthese-entete">
+        <div class="repere-page">Page 2 sur 2 — synthèse et signatures</div>
+        <div class="synthese-qui"><?= htmlspecialchars($nom_employe) ?>
+            <span><?= htmlspecialchars($mois_label) ?></span></div>
+    </div>
 
     <!-- Résumé -->
     <div class="summary">
@@ -812,6 +872,7 @@ tr.totals  td{background:#1B3A6B;color:#fff;font-weight:700;border-color:#0f2548
         </div>
         Document généré par DOLIPOINTAGE — DOLIEXPERT &nbsp;|&nbsp; <?= $generated ?>
     </div>
+    </div><!-- /.bloc-synthese -->
 
 </div>
 
