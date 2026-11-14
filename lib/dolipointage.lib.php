@@ -1061,6 +1061,227 @@ define('DOLIPOINTAGE_CLE_REFUS_DELAI', 'REFUS_DELAI_ETAT');
  */
 define('DOLIPOINTAGE_CLE_ETAT_RATTRAPAGE', 'RATTRAPAGE_ETAT');
 
+// ─────────────────────────────────────────────────────────────────────
+// L'ANNEAU DES PASSAGES — 14/11/2026
+// ─────────────────────────────────────────────────────────────────────
+//
+// CE QU'IL REMPLACE, ET POURQUOI. Les trois contrôles n'enregistraient que
+// LEUR DERNIER passage : « on garde le dernier passage, pas leur histoire. La
+// suite des passages vit dans le fichier journal de la tâche cron de
+// l'hébergeur, qui reste la source de vérité sur cette instance. »
+//
+// Cette hypothèse était vraie chez LWS et elle est morte avec la migration :
+// sur IONOS, ISPConfig vide son journal chaque nuit à 01:03 — mesuré, 200
+// octets à 20:00, zéro le lendemain matin. La page « Voir le journal » ne
+// pouvait donc plus montrer plus d'une journée, là où nous avions un mois.
+//
+// TROIS RAISONS DE METTRE L'HISTOIRE EN BASE PLUTÔT QUE DE RÉPARER LE FICHIER.
+//
+//   1. Ça ne dépend de personne. Une redirection « >> » dans l'interface de
+//      l'hébergeur, n'importe qui peut l'effacer en éditant la tâche pour une
+//      autre raison — et le journal s'arrêterait EN SILENCE. C'est la famille
+//      de panne du 23/08 : un dispositif qui échoue sans le dire.
+//   2. Ça survit au prochain hébergeur. On vient de perdre un mois
+//      d'historique en changeant de serveur ; la base, elle, a été migrée.
+//   3. ET SURTOUT, ÇA REND DÉTECTABLE CE QUI COMPTE : « le contrôle n'a pas
+//      tourné depuis N jours ». Aucun fichier ne sait le dire, puisqu'un
+//      fichier vide ne se distingue pas d'un fichier absent. Le contrôle du
+//      soir sait déjà annoncer « Reprise après 3 jours sans passage » — il
+//      l'a fait le 14/11 au matin sur le staging —, mais seulement depuis son
+//      dernier passage connu. L'anneau le généralise aux trois contrôles.
+//
+// LE FICHIER GARDE UN RÔLE, et un seul : ce qui se passe AVANT que PHP puisse
+// écrire — une erreur fatale dans le chargement du cœur, la ligne ÉCHEC des
+// lanceurs. La base répond « est-ce que ça a tourné », le fichier répond
+// « est-ce que ça a planté ». Ce n'est plus le socle, c'est le complément.
+
+/**
+ * Nombre de passages conservés par contrôle.
+ *
+ * Trois mois environ — la même durée que les sauvegardes du serveur. Au-delà,
+ * les plus anciens sortent.
+ */
+define('DOLIPOINTAGE_JOURNAL_MAX', 90);
+
+/**
+ * Plafond en octets, en second rideau.
+ *
+ * param_value est en TEXT, soit 65 535 octets, et 90 passages pèsent environ
+ * 22 Ko — large. Mais un état qui grossirait un jour (une liste de salariés,
+ * un message) ferait silencieusement tronquer la colonne par MySQL, et c'est
+ * TOUT l'anneau qui deviendrait illisible. On préfère perdre les passages les
+ * plus anciens que la valeur entière.
+ */
+define('DOLIPOINTAGE_JOURNAL_OCTETS_MAX', 48 * 1024);
+
+/**
+ * La clé de journal correspondant à une clé d'état, ou null.
+ *
+ * LISTE EXPLICITE, et non « toute clé qui passe ». La fonction d'écriture
+ * générique pourrait servir demain à autre chose qu'un passage de contrôle —
+ * les refus de délai, eux, ont déjà leurs propres fonctions. Seules ces trois
+ * clés sont des PASSAGES, et seules elles alimentent un anneau.
+ *
+ * @param  string      $cle_etat
+ * @return string|null
+ */
+function dolipointage_journal_cle($cle_etat)
+{
+    $map = [
+        DOLIPOINTAGE_CLE_ETAT_CONTROLE   => 'JOURNAL_SOIR',
+        DOLIPOINTAGE_CLE_ETAT_MUETTE     => 'JOURNAL_MUETTE',
+        DOLIPOINTAGE_CLE_ETAT_RATTRAPAGE => 'JOURNAL_RATTRAPAGE',
+    ];
+
+    return $map[(string) $cle_etat] ?? null;
+}
+
+/**
+ * Les libellés des trois contrôles, écrits une seule fois.
+ *
+ * @return array clé d'état => libellé
+ */
+function dolipointage_journal_libelles()
+{
+    return [
+        DOLIPOINTAGE_CLE_ETAT_CONTROLE   => 'Contrôle du soir',
+        DOLIPOINTAGE_CLE_ETAT_MUETTE     => 'Alerte pointeuse muette',
+        DOLIPOINTAGE_CLE_ETAT_RATTRAPAGE => 'Rattrapage du matin',
+    ];
+}
+
+/**
+ * Ajoute un passage à l'anneau de son contrôle.
+ *
+ * APPELÉE PAR LES DEUX FONCTIONS D'ÉCRITURE DE L'ÉTAT, et pas par les onze
+ * endroits qui les appellent. Les trois contrôles enregistrent leur passage à
+ * onze endroits selon ce qu'ils trouvent ; ajouter l'anneau chez chacun serait
+ * onze occasions d'en oublier un, et un passage absent de l'anneau se lirait
+ * comme un contrôle qui n'a pas tourné. La semaine du 12 au 14/11 a produit
+ * cinq défauts de cette exacte famille.
+ *
+ * @param  DoliDB   $db
+ * @param  string   $cle_etat Clé de l'état du contrôle
+ * @param  array    $etat     L'état qui vient d'être écrit
+ * @param  int|null $entity
+ * @return bool               Vrai si écrit, faux si cette clé n'a pas d'anneau
+ */
+function dolipointage_journal_ajouter($db, $cle_etat, array $etat, $entity = null)
+{
+    global $conf;
+    if ($entity === null) { $entity = $conf->entity; }
+
+    $cle_j = dolipointage_journal_cle($cle_etat);
+    if ($cle_j === null) {
+        return false;
+    }
+
+    $liste = dolipointage_journal_lire($db, $cle_etat, $entity);
+
+    // Le plus récent en tête : c'est l'ordre de lecture, et il évite de
+    // renverser la liste à chaque affichage.
+    array_unshift($liste, $etat);
+    $liste = array_slice($liste, 0, DOLIPOINTAGE_JOURNAL_MAX);
+
+    // Le plafond d'octets : on retire par la fin — les plus anciens — tant que
+    // la valeur ne tient pas.
+    $valeur = json_encode($liste, JSON_UNESCAPED_UNICODE);
+    while (strlen($valeur) > DOLIPOINTAGE_JOURNAL_OCTETS_MAX && count($liste) > 1) {
+        array_pop($liste);
+        $valeur = json_encode($liste, JSON_UNESCAPED_UNICODE);
+    }
+
+    $cle_sql = $db->escape($cle_j);
+    $res     = $db->query("SELECT rowid FROM " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " WHERE param_key = '" . $cle_sql . "' AND entity = " . (int) $entity . " LIMIT 1");
+    $existe  = ($res && $db->num_rows($res) > 0);
+    if ($res) { $db->free($res); }
+
+    if ($existe) {
+        return (bool) $db->query("UPDATE " . MAIN_DB_PREFIX . "dolipointage_config"
+            . " SET param_value = '" . $db->escape($valeur) . "'"
+            . " WHERE param_key = '" . $cle_sql . "' AND entity = " . (int) $entity);
+    }
+
+    return (bool) $db->query("INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " (entity, param_key, param_value, date_creation) VALUES ("
+        . (int) $entity . ", '" . $cle_sql . "', '" . $db->escape($valeur) . "', '"
+        . $db->idate(dol_now()) . "')");
+}
+
+/**
+ * Les passages d'un contrôle, du plus récent au plus ancien.
+ *
+ * Une valeur illisible est traitée comme une absence d'historique, ce qu'elle
+ * est en pratique : un écran ne doit pas casser sur un JSON abîmé.
+ *
+ * @param  DoliDB   $db
+ * @param  string   $cle_etat
+ * @param  int|null $entity
+ * @return array
+ */
+function dolipointage_journal_lire($db, $cle_etat, $entity = null)
+{
+    global $conf;
+    if ($entity === null) { $entity = $conf->entity; }
+
+    $cle_j = dolipointage_journal_cle($cle_etat);
+    if ($cle_j === null) {
+        return [];
+    }
+
+    $res = $db->query("SELECT param_value FROM " . MAIN_DB_PREFIX . "dolipointage_config"
+        . " WHERE param_key = '" . $db->escape($cle_j) . "' AND entity = " . (int) $entity . " LIMIT 1");
+    if (!$res || !$db->num_rows($res)) {
+        if ($res) { $db->free($res); }
+        return [];
+    }
+    $obj = $db->fetch_object($res);
+    $db->free($res);
+
+    $liste = json_decode((string) $obj->param_value, true);
+
+    return is_array($liste) ? $liste : [];
+}
+
+/**
+ * Depuis combien de jours ce contrôle n'a-t-il pas tourné ?
+ *
+ * C'EST LA RAISON D'ÊTRE DE TOUT CE DISPOSITIF. Un fichier journal ne peut pas
+ * répondre à cette question : un fichier vide ne se distingue pas d'un fichier
+ * absent, ni d'une tâche cron supprimée. Une liste de passages datés, si.
+ *
+ * Le calcul se fait en JOURS CIVILS et non en heures : un contrôle du soir qui
+ * passe à 20:00 et qu'on regarde le lendemain à 09:00 a treize heures, mais il
+ * a bien tourné « hier ». C'est la question que se pose un humain.
+ *
+ * @param  DoliDB   $db
+ * @param  string   $cle_etat
+ * @param  int|null $entity
+ * @return array    ['dernier' => 'Y-m-d H:i:s'|null, 'jours' => int|null, 'nb' => int]
+ */
+function dolipointage_journal_silence($db, $cle_etat, $entity = null)
+{
+    $liste = dolipointage_journal_lire($db, $cle_etat, $entity);
+
+    $out = ['dernier' => null, 'jours' => null, 'nb' => count($liste)];
+    foreach ($liste as $e) {
+        if (!empty($e['dt'])) {
+            $out['dernier'] = (string) $e['dt'];
+            break;
+        }
+    }
+    if ($out['dernier'] === null) {
+        return $out;
+    }
+
+    $j_dernier = substr($out['dernier'], 0, 10);
+    $j_today   = dol_print_date(dol_now(), '%Y-%m-%d');
+    $out['jours'] = (int) round((strtotime($j_today) - strtotime($j_dernier)) / 86400);
+
+    return $out;
+}
+
 /**
  * Nombre de refus conservés. Au-delà, les plus anciens sortent.
  *
@@ -1221,6 +1442,11 @@ function dolipointage_etat_controle_ecrire($db, array $etat, $entity = null)
         }
     }
 
+    // L'ANNEAU, ALIMENTÉ ICI ET NULLE PART AILLEURS — voir
+    // dolipointage_journal_ajouter(). Trois endroits appellent cette fonction
+    // selon ce que le contrôle du soir a trouvé ; un seul écrit l'anneau.
+    dolipointage_journal_ajouter($db, DOLIPOINTAGE_CLE_ETAT_CONTROLE, $etat, $entity);
+
     $valeur = json_encode($etat, JSON_UNESCAPED_UNICODE);
     $cle    = $db->escape(DOLIPOINTAGE_CLE_ETAT_CONTROLE);
 
@@ -1360,6 +1586,11 @@ function dolipointage_etat_cle_ecrire($db, $cle, array $etat, $entity = null)
 {
     global $conf;
     if ($entity === null) { $entity = $conf->entity; }
+
+    // L'anneau du contrôle concerné, s'il en a un : l'alerte muette et le
+    // rattrapage passent par ici, à huit endroits au total. Un seul écrit
+    // l'anneau. Une clé qui n'est pas un passage n'en reçoit pas.
+    dolipointage_journal_ajouter($db, $cle, $etat, $entity);
 
     $valeur = json_encode($etat, JSON_UNESCAPED_UNICODE);
     $c      = $db->escape($cle);
@@ -1943,25 +2174,41 @@ function dolipointage_tranches_court(array $t)
 }
 
 /**
- * Le dossier personnel du compte d'hébergement, déduit de la racine Dolibarr :
- * …/public_html/gestion → /home/garagecmservices.
+ * Le dossier où le module peut lire et écrire ses fichiers.
+ *
+ * REMPLACE dolipointage_dossier_personnel(), RETIRÉE LE 14/11/2026. Celle-ci
+ * déduisait le dossier personnel du compte d'hébergement de la racine
+ * Dolibarr — `dirname(dirname(DOL_DOCUMENT_ROOT))`, soit
+ * …/public_html/gestion → /home/garagecmservices. Cette forme est celle de
+ * cPanel, et elle nous y liait sans qu'on s'en aperçoive : sur ISPConfig la
+ * racine web s'appelle autrement, la déduction tombe à côté, et le chemin par
+ * défaut du journal était faux DEPUIS LA MIGRATION sans que rien ne le dise.
+ *
+ * DOL_DATA_ROOT ne se déduit de rien : c'est Dolibarr qui le connaît. Il est
+ * hors de la racine web, accessible à PHP, et dans open_basedir par
+ * construction — les trois propriétés qu'on cherchait, sur n'importe quel
+ * hébergeur.
  *
  * @return string
  */
-function dolipointage_dossier_personnel()
+function dolipointage_dossier_fichiers()
 {
-    return dirname(dirname(DOL_DOCUMENT_ROOT));
+    return rtrim(DOL_DATA_ROOT, '/') . '/dolipointage';
 }
 
 /**
- * Le chemin par défaut du journal du contrôle du soir : celui de la tâche cron de
- * PRODUCTION. Sur l'instance de recette, le régler sur son propre journal.
+ * Le chemin par défaut de la sortie brute des tâches cron.
+ *
+ * CE N'EST PLUS LE JOURNAL. Depuis le 14/11/2026, l'histoire des passages vit
+ * dans la base — voir l'anneau plus haut. Ce fichier ne porte plus que ce que
+ * PHP ne peut pas écrire en base : une erreur fatale dans le chargement du
+ * cœur, la ligne ÉCHEC des lanceurs. Il est facultatif.
  *
  * @return string
  */
 function dolipointage_journal_chemin_defaut()
 {
-    return dolipointage_dossier_personnel() . '/cron_dolipointage.log';
+    return dolipointage_dossier_fichiers() . '/cron_dolipointage.log';
 }
 
 /**

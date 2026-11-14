@@ -469,13 +469,30 @@ print '<td class="opacitymedium"><b>C\'est ce réglage qui décide, pas l\'heure
     . ' 05:58 — une heure de marge. À déplacer seulement si l\'atelier ouvre plus tôt.</td>';
 print '</tr>';
 
+// ── LE CHAMP DU FICHIER, RÉTROGRADÉ LE 14/11/2026 ───────────────────────
+//
+// Il ne désigne plus le journal : l'histoire des passages est en base, quatre-
+// vingt-dix par contrôle. Il ne reste que la sortie brute — ce que PHP ne peut
+// pas enregistrer, une erreur fatale avant le chargement du cœur, la ligne
+// ÉCHEC des lanceurs.
+//
+// GARDÉ PLUTÔT QUE RETIRÉ, et renommé : un champ qui mentait devait cesser de
+// mentir, mais la sortie brute reste la seule trace d'un plantage. Le retirer
+// aurait supprimé une capacité pour corriger un libellé.
 print '<tr class="oddeven">';
-print '<td>Fichier journal du contrôle du soir</td>';
+print '<td>Sortie brute des tâches cron</td>';
 print '<td><input type="text" name="DOLIPOINTAGE_JOURNAL_CONTROLE" class="flat" value="'
     . dol_escape_htmltag($journal_chemin) . '" style="width:320px"></td>';
-print '<td class="opacitymedium">Le fichier où la tâche cron de 20:00 écrit son compte rendu. Un fichier'
-    . ' <span style="font-family:monospace">.log</span> du dossier personnel de l\'hébergement.'
-    . ' <b>Sur l\'instance de recette, indiquer son propre journal.</b>'
+print '<td class="opacitymedium"><b>Facultatif.</b> Le journal des passages est désormais en base,'
+    . ' et la page ci-dessous le lit — y compris pour répondre à « ce contrôle tourne-t-il encore ? »,'
+    . ' ce qu\'aucun fichier ne sait dire.'
+    . '<br>Ce champ ne sert plus qu\'à la <b>sortie brute</b> des tâches cron : une erreur fatale avant'
+    . ' le chargement de Dolibarr, ou la ligne <span style="font-family:monospace">ÉCHEC</span> des'
+    . ' lanceurs. Elle suppose une redirection <span style="font-family:monospace">&gt;&gt;</span>'
+    . ' dans la tâche de l\'hébergeur ; son absence n\'est pas un défaut.'
+    . '<br>Un fichier <span style="font-family:monospace">.log</span> du dossier de données du module :'
+    . ' <span style="font-family:monospace">' . dol_escape_htmltag(dolipointage_dossier_fichiers()) . '</span>'
+    . ' — hors racine web, et identique sur n\'importe quel hébergeur.'
     . ' — <a href="' . dol_buildpath('/dolipointage/admin/journal_controle.php', 1) . '">Voir le journal</a></td>';
 print '</tr>';
 print '</table>';
