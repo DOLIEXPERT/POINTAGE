@@ -124,6 +124,14 @@ if ($action === 'update' && $user->hasRight('dolipointage', 'administrer')) {
         if (preg_match('/^\d{2}:\d{2}$/', $muette_samedi)) {
             dolibarr_set_const($db, 'DOLIPOINTAGE_MUETTE_HEURE_SAMEDI', $muette_samedi, 'chaine', 0, '', $conf->entity);
         }
+
+        // Le contrôle de rattrapage du matin : son heure, et sa borne haute.
+        foreach (['DOLIPOINTAGE_RATTRAPAGE_HEURE', 'DOLIPOINTAGE_RATTRAPAGE_BORNE'] as $cle_r) {
+            $val_r = trim((string) GETPOST($cle_r, 'alphanohtml'));
+            if (preg_match('/^\d{2}:\d{2}$/', $val_r)) {
+                dolibarr_set_const($db, $cle_r, $val_r, 'chaine', 0, '', $conf->entity);
+            }
+        }
         dolibarr_set_const($db, 'DOLIPOINTAGE_JOURNAL_CONTROLE',
             trim((string) GETPOST('DOLIPOINTAGE_JOURNAL_CONTROLE', 'alphanohtml')), 'chaine', 0, '', $conf->entity);
         dolibarr_set_const($db, 'DOLIPOINTAGE_ALERTE_EMAIL',     GETPOST('DOLIPOINTAGE_ALERTE_EMAIL', 'alphanohtml'), 'chaine', 0, '', $conf->entity);
@@ -392,6 +400,8 @@ print '<br>';
 // ── Lot B — alerte « pointeuse muette » et journal des envois ───────────
 $muette_heure   = getDolGlobalString('DOLIPOINTAGE_MUETTE_HEURE', '10:00');
 $muette_samedi  = getDolGlobalString('DOLIPOINTAGE_MUETTE_HEURE_SAMEDI', '09:00');
+$rattrap_heure  = getDolGlobalString('DOLIPOINTAGE_RATTRAPAGE_HEURE', '06:00');
+$rattrap_borne  = getDolGlobalString('DOLIPOINTAGE_RATTRAPAGE_BORNE', '05:00');
 $journal_chemin = getDolGlobalString('DOLIPOINTAGE_JOURNAL_CONTROLE', dolipointage_journal_chemin_defaut());
 
 print '<table class="noborder centpercent">';
@@ -425,6 +435,38 @@ print '<td><input type="time" name="DOLIPOINTAGE_MUETTE_HEURE_SAMEDI" class="fla
 print '<td class="opacitymedium">Le samedi, l\'atelier ouvre plus tôt et ferme à midi : l\'heure de la'
     . ' semaine alerterait trop tard (défaut : 09:00). Un samedi où personne n\'est planifié ne déclenche'
     . ' rien, quelle que soit cette heure.</td>';
+print '</tr>';
+
+// ── LE CONTRÔLE DE RATTRAPAGE — 14/11/2026 ──────────────────────────────
+print '<tr class="oddeven">';
+print '<td>Contrôle de rattrapage du matin</td>';
+print '<td>';
+print ajax_constantonoff('DOLIPOINTAGE_RATTRAPAGE_ACTIVE', [], $conf->entity, 0, 0, 1, '', 0, 1);
+print '</td>';
+print '<td class="opacitymedium">Le contrôle du soir passe à 20:00 et ne voit pas ce qui arrive après lui.'
+    . ' Un badge posé à 21:01 n\'est donc vérifié par personne — ni le soir, ni le lendemain.'
+    . ' Ce contrôle envoie le matin un <b>complément au rapport du soir</b> avec les badges arrivés'
+    . ' depuis son passage. <b>S\'il n\'y a rien, il n\'envoie rien</b> : le silence est le cas normal.'
+    . '<br>Il utilise <b>la même tâche cron que l\'alerte ci-dessus</b> : rien de plus à créer chez'
+    . ' l\'hébergeur. Au premier passage, faute de repère, il se tait.</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>Heure du rattrapage</td>';
+print '<td><input type="time" name="DOLIPOINTAGE_RATTRAPAGE_HEURE" class="flat" value="'
+    . dol_escape_htmltag($rattrap_heure) . '" style="width:120px"></td>';
+print '<td class="opacitymedium">Avant que la journée commence (défaut : 06:00). Comme pour l\'alerte,'
+    . ' c\'est cette heure qui compte et non celle de la tâche cron.</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>Ne rapporter que les badges avant</td>';
+print '<td><input type="time" name="DOLIPOINTAGE_RATTRAPAGE_BORNE" class="flat" value="'
+    . dol_escape_htmltag($rattrap_borne) . '" style="width:120px"></td>';
+print '<td class="opacitymedium"><b>C\'est ce réglage qui décide, pas l\'heure ci-dessus</b> (défaut : 05:00).'
+    . ' Un badge postérieur appartient à la journée qui commence : le contrôle du soir le verra, et le'
+    . ' rapporter ici présenterait une arrivée normale comme un rattrapage. Le plus matinal connu est'
+    . ' 05:58 — une heure de marge. À déplacer seulement si l\'atelier ouvre plus tôt.</td>';
 print '</tr>';
 
 print '<tr class="oddeven">';

@@ -91,6 +91,22 @@ if ($moteur->output !== '') {
     print dol_print_date(dol_now(), 'dayhour') . ' — ' . $moteur->output . "\n";
 }
 
+// ── LE CONTRÔLE DE RATTRAPAGE — 14/11/2026 ──────────────────────────────
+//
+// PAS DE TROISIÈME TÂCHE CRON : celle du matin tourne déjà toutes les quinze
+// minutes de 06:00 à 13:59, et chaque contrôle respecte SON heure et décide
+// une fois par jour. Une tâche de plus serait une ligne de plus à maintenir
+// dans l'interface de l'hébergeur, pour le même résultat.
+//
+// SON CODE DE RETOUR NE DOIT PAS EFFACER CELUI DE L'ALERTE MUETTE : si l'une
+// des deux n'a pu joindre personne, la tâche doit le dire. On garde donc le
+// pire des deux.
+$code_r = $moteur->controleRattrapage();
+if ($moteur->output !== '') {
+    print dol_print_date(dol_now(), 'dayhour') . ' — ' . $moteur->output . "\n";
+}
+$code = max($code, $code_r);
+
 $db->close();
 
 exit($code > 0 ? 1 : 0);

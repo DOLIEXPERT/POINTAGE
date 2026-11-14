@@ -1054,6 +1054,14 @@ define('DOLIPOINTAGE_CLE_ETAT_CONTROLE', 'CONTROLE_SOIR_ETAT');
 define('DOLIPOINTAGE_CLE_REFUS_DELAI', 'REFUS_DELAI_ETAT');
 
 /**
+ * État du contrôle de rattrapage du matin — décision de Christophe DUCROS du
+ * 14/11/2026.
+ *
+ * Même forme que les deux autres : un passage par jour, le dernier conservé.
+ */
+define('DOLIPOINTAGE_CLE_ETAT_RATTRAPAGE', 'RATTRAPAGE_ETAT');
+
+/**
  * Nombre de refus conservés. Au-delà, les plus anciens sortent.
  *
  * C'est une trace de diagnostic — « est-ce que ça arrive souvent, et à qui » —
@@ -1181,6 +1189,37 @@ function dolipointage_etat_controle_ecrire($db, array $etat, $entity = null)
 {
     global $conf;
     if ($entity === null) { $entity = $conf->entity; }
+
+    // ── LE REPÈRE DU RATTRAPAGE — 14/11/2026 ────────────────────────────
+    //
+    // POURQUOI ICI, ET NON CHEZ LES APPELANTS. Le contrôle du soir enregistre
+    // son passage à TROIS endroits, selon ce qu'il a trouvé. Poser le repère
+    // chez chacun, c'est trois occasions d'en oublier un — et un passage sans
+    // repère ferait rapporter deux fois les mêmes badges le lendemain matin.
+    // Cette semaine a produit cinq défauts de cette exacte famille. Il n'y a
+    // donc qu'un endroit, et c'est celui par lequel tout le monde passe.
+    //
+    // POURQUOI UN rowid, ET NON UNE HEURE. La question à laquelle le contrôle
+    // de 6h doit répondre est « cette ligne existait-elle quand le contrôle du
+    // soir est passé ? ». Un identifiant auto-incrémenté y répond exactement,
+    // sans fuseau horaire et sans arithmétique de dates. Et il répond juste
+    // dans un cas qu'aucune colonne de date ne couvre : une pointeuse qui a
+    // bufferisé pendant une coupure réseau et poste à 21h des badges
+    // horodatés 18h — le contrôle du soir ne les a pas vus, le rowid le dit.
+    //
+    // ÉCRIT APRÈS LE TRAVAIL DU SOIR, donc les lignes que le contrôle vient de
+    // poser lui-même — les sorties manquantes — sont en deçà du repère et ne
+    // seront pas rapportées comme des nouveautés.
+    if (!isset($etat['dernier_rowid'])) {
+        $etat['dernier_rowid'] = 0;
+        $res_r = $db->query("SELECT MAX(rowid) AS m FROM " . MAIN_DB_PREFIX
+            . "dolipointage_events WHERE entity = " . (int) $entity);
+        if ($res_r) {
+            $o_r = $db->fetch_object($res_r);
+            $etat['dernier_rowid'] = (int) $o_r->m;
+            $db->free($res_r);
+        }
+    }
 
     $valeur = json_encode($etat, JSON_UNESCAPED_UNICODE);
     $cle    = $db->escape(DOLIPOINTAGE_CLE_ETAT_CONTROLE);

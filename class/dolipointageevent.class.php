@@ -3695,6 +3695,202 @@ class DolipointageEvent
      * @return int 0 si rien à faire ou alerte partie par au moins un canal,
      *             1 si l'alerte n'a pu partir par aucun canal
      */
+    /**
+     * CONTRÔLE DE RATTRAPAGE DU MATIN — décision de Christophe DUCROS,
+     * 14/11/2026.
+     *
+     * LE TROU QU'IL BOUCHE. Le contrôle du soir passe à 20:00 et ne regarde que
+     * la journée du jour. Un badge arrivé après lui n'est donc vérifié par
+     * personne : ni ce soir-là, puisqu'il est passé, ni le lendemain, puisque le
+     * contrôle ne regarde pas la veille. Le 23/10/2026, Guillaume BRETIN a fini
+     * à 21:01 — et cette journée, celle-là même qui porte les 55 minutes
+     * au-delà de 43 h, n'a été contrôlée par aucun des deux dispositifs.
+     *
+     * C'EST UN RATTRAPAGE, PAS UN SECOND RAPPORT QUOTIDIEN. Le silence est le
+     * cas normal : s'il n'y a rien à dire, il n'envoie rien et n'écrit rien.
+     *
+     * LE CRITÈRE EST LE rowid, et non une heure — voir
+     * dolipointage_etat_controle_ecrire(), qui pose le repère.
+     *
+     * LA BORNE HAUTE EST CE QUI COMPTE, et non l'heure de lancement. Sans elle,
+     * un salarié arrivé à 05:58 — Guillaume, le 08/08/2026, planning dégradé à
+     * 06:00 — verrait son badge d'arrivée présenté comme un rattrapage, tous
+     * les matins. Ne sont donc rapportés que les badges antérieurs à la borne
+     * du jour, 05:00 par défaut : une heure de marge sur le plus matinal connu.
+     * Un badge postérieur appartient à la journée qui commence, et c'est le
+     * contrôle du soir qui le verra.
+     *
+     * CE QUE LA BORNE AUTORISE AU PASSAGE : une sortie à 00:10 sur une entrée
+     * de la veille à 23:50 entre dans le rapport, sans cas particulier. Le
+     * critère étant temporel et non calendaire, minuit n'est pas une frontière
+     * — ce qui est heureux, le module n'en ayant aucune notion.
+     *
+     * @return int 0 si rien à faire ou complément parti par au moins un canal,
+     *             1 si le complément n'a pu partir par aucun canal
+     */
+    public function controleRattrapage()
+    {
+        global $conf;
+
+        $this->output = '';
+        $this->error  = '';
+
+        dol_include_once('/dolipointage/lib/dolipointage.lib.php');
+
+        // Inactif par défaut : comme l'alerte muette, il ne sert que si la
+        // tâche cron du matin existe, et l'interrupteur de l'écran doit dire
+        // la même chose qu'une constante absente.
+        if (!getDolGlobalInt('DOLIPOINTAGE_RATTRAPAGE_ACTIVE', 0)) {
+            return 0;
+        }
+
+        $jour = dol_print_date(dol_now(), '%Y-%m-%d');
+        $etat = dolipointage_etat_cle_lire($this->db, DOLIPOINTAGE_CLE_ETAT_RATTRAPAGE);
+        if (!empty($etat['jour']) && $etat['jour'] === $jour) {
+            return 0;   // la décision du jour est déjà prise
+        }
+
+        $heure = substr(getDolGlobalString('DOLIPOINTAGE_RATTRAPAGE_HEURE', '06:00'), 0, 5);
+        if (!preg_match('/^\d{2}:\d{2}$/', $heure)) { $heure = '06:00'; }
+        if (dol_print_date(dol_now(), '%H:%M') < $heure) {
+            return 0;   // trop tôt, et rien n'est écrit : on repassera
+        }
+
+        $dt_txt = dol_print_date(dol_now(), '%Y-%m-%d %H:%M:%S');
+
+        // LE PREMIER MATIN, LE REPÈRE N'EXISTE PAS, et le contrôle SE TAIT.
+        // Sans repère, « tout ce qui est arrivé depuis » voudrait dire « tout »,
+        // et le premier complément rapporterait des mois de badges. La décision
+        // est écrite quand même : ce silence est un passage, pas une panne.
+        $soir = dolipointage_etat_controle_lire($this->db);
+        if (empty($soir['dernier_rowid'])) {
+            dolipointage_etat_cle_ecrire($this->db, DOLIPOINTAGE_CLE_ETAT_RATTRAPAGE,
+                ['jour' => $jour, 'dt' => $dt_txt, 'resultat' => 'sans_repere']);
+            $this->output = 'Aucun repère du contrôle du soir : rattrapage sans objet'
+                . ' (normal au premier passage).';
+            return 0;
+        }
+
+        $borne = substr(getDolGlobalString('DOLIPOINTAGE_RATTRAPAGE_BORNE', '05:00'), 0, 5);
+        if (!preg_match('/^\d{2}:\d{2}$/', $borne)) { $borne = '05:00'; }
+
+        // Les badges apparus depuis le passage du soir. Sont écartés : les
+        // corrections à la main et les lignes posées par le contrôle lui-même
+        // — un humain qui corrige une journée le sait déjà, et une sortie
+        // manquante constatée n'est pas un badge reçu.
+        $lignes = [];
+        $sql = "SELECT e.rowid, e.fk_user, e.pointage_dt, e.type_pointage, e.section"
+            . " FROM " . MAIN_DB_PREFIX . "dolipointage_events e"
+            . " WHERE e.entity = " . (int) $conf->entity
+            . " AND e.rowid > " . (int) $soir['dernier_rowid']
+            . " AND e.pointage_dt IS NOT NULL"
+            . " AND e.pointage_dt < '" . $this->db->escape($jour . ' ' . $borne . ':00') . "'"
+            . " AND e.deleted = 0"
+            . " AND COALESCE(e.ip_address, '') NOT IN ('correction_manuelle', 'system_auto')"
+            . " ORDER BY e.pointage_dt ASC, e.rowid ASC";
+
+        $res = $this->db->query($sql);
+        if ($res) {
+            while ($o = $this->db->fetch_object($res)) {
+                $lignes[] = [
+                    'uid'     => (int) $o->fk_user,
+                    'dt'      => (string) $o->pointage_dt,
+                    'type'    => (string) $o->type_pointage,
+                    'section' => (string) $o->section,
+                ];
+            }
+            $this->db->free($res);
+        }
+
+        if (empty($lignes)) {
+            dolipointage_etat_cle_ecrire($this->db, DOLIPOINTAGE_CLE_ETAT_RATTRAPAGE,
+                ['jour' => $jour, 'dt' => $dt_txt, 'resultat' => 'rien',
+                 'repere' => (int) $soir['dernier_rowid']]);
+            $this->output = 'Rien n\'est arrivé après le contrôle du soir : aucun complément.';
+            return 0;
+        }
+
+        // Regroupement par salarié puis par journée : c'est ainsi qu'on lit un
+        // rapport, et c'est la journée qui est l'unité à régulariser.
+        $noms = $this->salariesPerimetre();
+        $par  = [];
+        foreach ($lignes as $l) {
+            $j = substr($l['dt'], 0, 10);
+            $par[$l['uid']][$j][] = $l;
+        }
+
+        $lib_sec = ['UNIQUE' => 'journée', 'MATIN' => 'matin', 'APREM' => 'après-midi'];
+        $blocs   = [];
+        $nb_ouvertes = 0;
+        foreach ($par as $uid => $jours) {
+            foreach ($jours as $j => $evs) {
+                $txt = [];
+                foreach ($evs as $e) {
+                    $txt[] = substr($e['dt'], 11, 5) . ' '
+                        . ($e['type'] === 'IN' ? 'entrée' : 'sortie')
+                        . ' ' . ($lib_sec[$e['section']] ?? $e['section']);
+                }
+
+                // L'ÉTAT DE LA JOURNÉE APRÈS CES BADGES, et non les badges
+                // seuls : ce qui appelle une action, c'est une session restée
+                // ouverte. Le moteur est la seule source de ce verdict.
+                $calc   = $this->getJourneeCalcul($uid, $j);
+                $ouvert = false;
+                foreach ($calc['paires'] as $p) {
+                    if ($p['IN'] !== null && $p['OUT'] === null) { $ouvert = true; }
+                }
+                if ($ouvert) { $nb_ouvertes++; }
+
+                $blocs[] = '• ' . ($noms[$uid] ?? ('employé ' . $uid))
+                    . ' — ' . dolipointage_jour_court($j) . ' ' . substr($j, 8, 2) . '/' . substr($j, 5, 2)
+                    . ' : ' . implode(', ', $txt)
+                    . ' — ' . dolipointage_format_duration((int) $calc['travaille']) . ' au total'
+                    . ($ouvert ? ' — SESSION ENCORE OUVERTE' : '');
+            }
+        }
+
+        $societe = getDolGlobalString('MAIN_INFO_SOCIETE_NOM', 'Atelier');
+        $sujet   = '[' . $societe . '] Complément au rapport du soir — '
+            . count($lignes) . ' badge' . (count($lignes) > 1 ? 's' : '')
+            . ' arrivé' . (count($lignes) > 1 ? 's' : '') . ' après le contrôle';
+        $message = $sujet . "\n\n"
+            . 'Ces badges sont arrivés après le passage du contrôle du soir : il ne'
+            . ' les a pas vus, et le rapport d\'hier ne les contenait pas.' . "\n\n"
+            . implode("\n", $blocs) . "\n\n"
+            . ($nb_ouvertes > 0
+                ? 'Une session au moins est restée ouverte : elle se referme dans la liste'
+                  . ' des pointages, avec « + Ajouter un pointage ».' . "\n"
+                : 'Aucune session n\'est restée ouverte : ces journées sont complètes.' . "\n");
+
+        $mail = $this->envoyerEmail($sujet, $message);
+        $tg   = $this->envoyerTelegram($message);
+
+        dolipointage_etat_cle_ecrire($this->db, DOLIPOINTAGE_CLE_ETAT_RATTRAPAGE, [
+            'jour'     => $jour,
+            'dt'       => $dt_txt,
+            'resultat' => ($mail === true || $tg === true) ? 'complement' : 'complement_non_envoye',
+            'repere'   => (int) $soir['dernier_rowid'],
+            'badges'   => count($lignes),
+            'journees' => count($blocs),
+            'ouvertes' => $nb_ouvertes,
+            'mail'     => ($mail === true) ? true : (string) $mail,
+            'tg'       => ($tg   === true) ? true : (string) $tg,
+        ]);
+
+        $this->output = 'COMPLÉMENT : ' . count($lignes) . ' badge(s) sur '
+            . count($blocs) . ' journée(s) arrivés après le contrôle du soir, '
+            . $nb_ouvertes . ' session(s) encore ouverte(s) — '
+            . (($mail === true) ? 'e-mail envoyé' : ('e-mail NON envoyé (' . $mail . ')')) . ' — '
+            . (($tg === true) ? 'Telegram envoyé' : ('Telegram non envoyé (' . $tg . ')')) . '.';
+
+        if ($mail !== true && $tg !== true) {
+            $this->error = $this->output;
+            return 1;
+        }
+
+        return 0;
+    }
+
     public function controlePointeuseMuette()
     {
         global $conf;
