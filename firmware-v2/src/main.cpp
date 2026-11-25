@@ -594,6 +594,17 @@ PunchResult sendPunch(const String& uid) {
 
 // Affiche la réponse du serveur. Le nom du salarié arrive en UTF-8 depuis
 // Dolibarr : l'écran l'affiche tel quel, accents compris.
+// Cause probable d'un code HTTP renvoyé par l'API (même table que la V1).
+const char* httpHint(int code) {
+  if (code == 200)               return "non JSON";           // texte avant le JSON (warning PHP)
+  if (code == 401)               return "accès protégé";      // dossier protégé Apache / ISPConfig
+  if (code == 403)               return "clé refusée";
+  if (code == 404)               return "URL fausse";
+  if (code >= 300 && code < 400) return "redirection";
+  if (code >= 500)               return "panne serveur";
+  return "";
+}
+
 void showPunchResult(const PunchResult& r, const String& uid) {
   using ui::Icon;
   using ui::Tone;
@@ -618,9 +629,16 @@ void showPunchResult(const PunchResult& r, const String& uid) {
                    r.status == "OFFLINE" ? "WiFi absent" : "Serveur injoignable", "",
                    "Réessayez dans un instant");
   } else {
+    // 3.3 : même lecture que la V1 2.4 — libellé lisible et cause probable
+    // du code HTTP, au lieu d'un "PARSEERR" brut.
+    String l1 = (r.status == "PARSEERR") ? String("Réponse illisible") : r.status;
     String l2;
-    if (r.httpCode) l2 = String("Code HTTP ") + String(r.httpCode);
-    ui::showResult(Tone::ERR, Icon::ALERT, "Erreur", r.status.c_str(), "", l2.c_str());
+    if (r.httpCode > 0) {
+      l2 = String("HTTP ") + String(r.httpCode);
+      const char* h = httpHint(r.httpCode);
+      if (*h) l2 += String(" · ") + h;
+    }
+    ui::showResult(Tone::ERR, Icon::ALERT, "Erreur serveur", l1.c_str(), "", l2.c_str());
   }
 }
 

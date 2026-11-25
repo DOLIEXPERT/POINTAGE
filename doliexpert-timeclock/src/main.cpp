@@ -403,6 +403,18 @@ void lcdShowDebounce() {
   lcdPrintLine(3, "");
 }
 
+// Cause probable d'un code HTTP, pour la ligne 4 du LCD : "HTTP 401 " fait
+// 9 caracteres, il en reste 11. Sans accents (le HD44780 ne les a pas).
+const char* httpHint(int code) {
+  if (code == 200)               return "non JSON";     // texte avant le JSON (warning PHP)
+  if (code == 401)               return "protege";      // dossier protege Apache / ISPConfig
+  if (code == 403)               return "cle refusee";
+  if (code == 404)               return "URL fausse";
+  if (code >= 300 && code < 400) return "redirection";  // http->https, page de login
+  if (code >= 500)               return "panne srv";
+  return "";
+}
+
 void lcdShowResult(const PunchResult& r) {
   if (r.status == "POINTED") {
     String action = (r.type == "IN") ? "Entree" : "Sortie";
@@ -440,10 +452,24 @@ void lcdShowResult(const PunchResult& r) {
     lcdPrintLine(2, "Reessayez");
     lcdPrintLine(3, r.status == "OFFLINE" ? "WiFi absent" : "Serveur injoignable");
   } else {
-    lcdPrintLine(0, "Erreur");
+    // V2.4 : le code HTTP et sa cause probable s'affichent. Avant, un serveur
+    // qui repondait autre chose que du JSON (page 401 d'un dossier protege,
+    // 404, page d'erreur PHP) ne donnait qu'un "PARSEERR" muet.
+    lcdPrintLine(0, "Erreur serveur");
     lcdPrintLine(1, "--------------------");
-    lcdPrintLine(2, r.status);
-    lcdPrintLine(3, "");
+    // Pas d'operateur ternaire avec une concatenation : String + ... donne un
+    // StringSumHelper, et le ?: entre les deux types est ambigu pour g++.
+    String l2 = r.status;
+    if (r.status == "PARSEERR") l2 = "Reponse illisible";
+    String l3;
+    if (r.httpCode > 0) {
+      l3 = "HTTP ";
+      l3 += String(r.httpCode);
+      l3 += " ";
+      l3 += httpHint(r.httpCode);
+    }
+    lcdPrintLine(2, l2);
+    lcdPrintLine(3, l3);
   }
 }
 

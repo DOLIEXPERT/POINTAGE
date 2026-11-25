@@ -21,7 +21,8 @@
 //   de configuration USB, meme API Dolibarr, interface graphique couleur.
 //   3.1 (17/10/2026) : lecteur muet signale a l'ecran avec la cause probable
 //   (interrupteurs ou alimentation) ; mesure de la tension du PN532.
-#define FW_VERSION "3.2"
+//   3.3 (25/11/2026) : erreur serveur avec la cause probable du code HTTP.
+#define FW_VERSION "3.3"
 
 // Version du protocole de configuration sur port USB. A incrementer si le
 // format des echanges change de facon incompatible avec la page web.

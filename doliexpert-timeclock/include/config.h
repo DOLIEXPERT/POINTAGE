@@ -24,7 +24,9 @@
 //   et a la premiere presence apres inactivite, battement de coeur serveur
 //   (action=ping) a la premiere presence et toutes les 30 min, boite noire en NVS (commande diag), etat du lecteur et
 //   du serveur affiche a l'ecran.
-#define FW_VERSION "2.3"
+//   2.4 (25/11/2026) : erreur serveur affichee avec son code HTTP et sa cause
+//   probable ("HTTP 401 protege") au lieu d'un "PARSEERR" muet.
+#define FW_VERSION "2.4"
 
 // Version du protocole de configuration sur port USB. A incrementer si le
 // format des echanges change de facon incompatible avec la page web.
