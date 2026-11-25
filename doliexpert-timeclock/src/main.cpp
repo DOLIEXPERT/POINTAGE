@@ -9,6 +9,8 @@
 #include <hd44780ioClass/hd44780_I2Cexp.h>
 #include "config.h"
 #include "serialcfg.h"
+#include "blackbox.h"
+#include "crca.h"
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
@@ -51,6 +53,34 @@ constexpr unsigned long REBOOT_NO_TIME_MS    = 7UL * 24 * 3600000UL; // sans heu
 // 4) Chien de garde materiel : si loop() se bloque (TLS qui ne rend jamais la
 //    main, bus I2C coince), l'ESP32 redemarre seul.
 constexpr uint32_t      WDT_TIMEOUT_S    = 60;
+
+// ===== V2.3 : pointeuse muette le matin (CM Service) =====
+// 5) Le lecteur peut se figer avec des registres parfaitement lisibles : la
+//    surveillance de la V2.2 ne le voyait pas. On le remet donc a zero de
+//    facon preventive, au repos, et surtout quand quelqu'un se presente apres
+//    une longue inactivite (= le premier salarie du matin). ~110 ms, invisible.
+constexpr unsigned long RC522_PREVENTIVE_MS  = 30UL * 60000;   // au plus tard toutes les 30 min
+constexpr unsigned long PRESENCE_IDLE_MS     = 10UL * 60000;   // presence apres 10 min sans personne
+// 6) Battement de coeur serveur ("action=ping", aucune ecriture en base).
+//    Il ne sert qu'au moment ou quelqu'un va badger : il part a la premiere
+//    presence apres 10 min d'inactivite (~1 s, le temps d'arriver au lecteur),
+//    plus un filet toutes les 30 min. ~55 requetes/jour au lieu de 288.
+constexpr unsigned long HEARTBEAT_MS         = 30UL * 60000;
+constexpr unsigned long HEARTBEAT_RETRY_MS   = 30000;           // apres un echec
+constexpr unsigned long HEARTBEAT_SLOW_MS    = 120000;          // serveur en panne durable : on ralentit
+constexpr unsigned long HEARTBEAT_QUIET_MS   = 15000;           // pas de requete si quelqu'un est devant
+constexpr uint16_t      HEARTBEAT_TIMEOUT_MS = 3000;   // court : la boucle ne lit pas les badges pendant la requete
+// 7) TLS : la bibliotheque attend jusqu'a 120 s une poignee de main bloquee,
+//    soit plus que le chien de garde (60 s) -> redemarrage force. On borne.
+constexpr uint32_t      TLS_HANDSHAKE_S      = 10;
+// 8) Boite noire : enregistrement en NVS au plus toutes les 10 min.
+constexpr unsigned long BLACKBOX_SAVE_MS     = 10UL * 60000;
+// 9) Serveur en panne alors que le WiFi va bien : inutile de couper la radio
+//    en boucle. Apres une reconnexion qui n'a rien repare, on espace (10 min,
+//    20, 40, 60 max) jusqu'au premier echange reussi.
+constexpr unsigned long RECON_BACKOFF_MIN_MS = 10UL * 60000;
+constexpr unsigned long RECON_BACKOFF_MAX_MS = 60UL * 60000;
+constexpr int           SERVER_KO_DISPLAY    = 2;   // echecs consecutifs avant "Serveur injoignable"
 
 // Raccourci vers la configuration persistante (NVS).
 // Les anciens DEBOUNCE_SAME_UID_MS / COOLDOWN_MS / BACKLIGHT_TIMEOUT_MS
@@ -111,7 +141,10 @@ struct PunchResult {
 };
 
 // ===== Variables globales =====
-MFRC522 mfrc522(SS_PIN, RST_PIN);
+// V2.3 : la bibliotheque ne touche plus a la broche RST (UNUSED_PIN). Sinon
+// PCD_Init() la remet en entree flottante et ne fait une vraie remise a zero
+// materielle que si elle la lit deja a LOW. C'est rc522HardReset() qui la pilote.
+MFRC522 mfrc522(SS_PIN, MFRC522::UNUSED_PIN);
 hd44780_I2Cexp lcd(LCD_ADDR);
 
 NfcState nfcState = NfcState::IDLE;
@@ -140,6 +173,23 @@ uint32_t      rc522Resets     = 0;   // reinitialisations du lecteur
 unsigned long lastWifiHealth  = 0;
 unsigned long lastRc522Check  = 0;
 
+// Etat du lecteur et du serveur (V2.3)
+bool          rc522Faulty         = false;  // defaut que la remise a zero n'a pas corrige
+bool          rc522ResetRequested = false;  // presence apres inactivite
+unsigned long lastRc522Reset      = 0;
+uint32_t      rc522Preventive     = 0;
+bool          serverOk            = true;   // dernier echange avec Dolibarr reussi
+int           hbFailStreak        = 0;      // echecs consecutifs du battement de coeur
+unsigned long nextHeartbeatAt     = 0;
+bool          hbRequested         = false;  // verification demandee par une presence
+unsigned long lastServerOkMs      = 0;
+unsigned long lastBlackboxSave    = 0;
+static bool   portalActive        = false;  // portail WiFiManager en cours
+String        parkedUid           = "";     // badge laisse sur le lecteur, mis en sommeil
+byte          rc522Snap[4]        = {0};    // registres releves juste apres PCD_Init
+unsigned long lastForcedRecon     = 0;      // derniere reconnexion WiFi forcee
+unsigned long reconBackoffMs      = 0;      // recul si les reconnexions ne reparent rien
+
 // ===== Gestion du temps (NTP) =====
 void startNtpSync() {
   configTzTime(CFG.timezone, CFG.ntp1, CFG.ntp2);
@@ -167,6 +217,16 @@ String getDateTimeStr() {
   return String(buf);
 }
 
+// Heure Unix pour la boite noire (0 tant que l'heure n'est pas synchronisee)
+uint32_t epochNow() {
+  return timeSynced ? (uint32_t)time(nullptr) : 0;
+}
+
+void blackboxSave() {
+  blackbox::save(epochNow(), (uint32_t)(millis() / 1000));
+  lastBlackboxSave = millis();
+}
+
 void handleNtp() {
   if (!ntpConfigured || timeSynced) return;
   if (time(nullptr) > 1700000000) {
@@ -187,6 +247,13 @@ void wakeScreen() {
 
 void handlePresence() {
   if (digitalRead(PIR_PIN) == HIGH) {
+    // Premiere presence apres une longue inactivite : on remet le lecteur a
+    // zero pendant que la personne sort son badge (V2.3).
+    if (millis() - lastPresenceTime > PRESENCE_IDLE_MS) {
+      rc522ResetRequested = true;
+      hbRequested         = true;   // et on verifie le serveur avant le badge
+    }
+    blackbox::cur().lastPresence = epochNow();
     wakeScreen();
   }
   if (backlightOn && (millis() - lastPresenceTime > CFG.backlightSec * 1000UL)) {
@@ -271,19 +338,9 @@ String utf8ToAscii(const String& in) {
 }
 
 // Cause du dernier redemarrage, en clair (diagnostic a distance via "status")
+// (table unique dans blackbox.cpp, partagee avec la commande diag)
 const char* resetReasonName() {
-  switch (esp_reset_reason()) {
-    case ESP_RST_POWERON:  return "POWERON";     // mise sous tension / debranche-rebranche
-    case ESP_RST_SW:       return "SOFTWARE";    // ESP.restart() : reboot planifie ou commande
-    case ESP_RST_PANIC:    return "PANIC";       // plantage du firmware
-    case ESP_RST_INT_WDT:  return "INT_WDT";
-    case ESP_RST_TASK_WDT: return "TASK_WDT";    // loop() bloquee : chien de garde
-    case ESP_RST_WDT:      return "WDT";
-    case ESP_RST_BROWNOUT: return "BROWNOUT";    // alimentation trop faible
-    case ESP_RST_DEEPSLEEP:return "DEEPSLEEP";
-    case ESP_RST_EXT:      return "EXT";
-    default:               return "UNKNOWN";
-  }
+  return blackbox::reasonName((uint8_t)esp_reset_reason());
 }
 
 // ===== Affichage LCD =====
@@ -295,8 +352,18 @@ void lcdPrintLine(uint8_t row, const String& text) {
   lcd.print(t);
 }
 
-void lcdUpdateWifiLine() {
-  lcdPrintLine(3, String("WiFi: ") + wifiStateLabel(wifiState));
+// Lignes 2 et 3 de l'ecran de repos : ce que l'utilisateur doit savoir.
+// V2.3 : un lecteur en defaut ou un serveur injoignable s'affichent, au lieu
+// d'un ecran normal qui ne reagit pas aux badges.
+void lcdStatusLines() {
+  if (rc522Faulty) {
+    lcdPrintLine(2, "Lecteur en defaut");
+    lcdPrintLine(3, "Prevenir l'admin");
+    return;
+  }
+  lcdPrintLine(2, CFG.msgPrompt);
+  if (wifiState == WifiState::CONNECTED && !serverOk) lcdPrintLine(3, "Serveur injoignable");
+  else                                                lcdPrintLine(3, String("WiFi: ") + wifiStateLabel(wifiState));
 }
 
 // Ligne 0 : nom du site (11 car. max) puis l'heure, cale a droite.
@@ -309,8 +376,24 @@ void lcdHeaderLine() {
 void lcdShowIdle() {
   lcdHeaderLine();
   lcdPrintLine(1, "--------------------");
-  lcdPrintLine(2, CFG.msgPrompt);
-  lcdUpdateWifiLine();
+  lcdStatusLines();
+}
+
+void setServerOk(bool ok) {
+  if (ok) {
+    lastServerOkMs = millis();
+    blackbox::cur().lastServerOk = epochNow();
+  }
+  if (ok == serverOk) return;
+  serverOk = ok;
+  Serial.printf("[%s] HTTP Serveur %s\n", getTimeStr().c_str(), ok ? "de nouveau joignable" : "INJOIGNABLE");
+  if (nfcState == NfcState::IDLE) lcdStatusLines();
+}
+
+void setReaderFaulty(bool faulty) {
+  if (faulty == rc522Faulty) return;
+  rc522Faulty = faulty;
+  if (nfcState == NfcState::IDLE) lcdStatusLines();
 }
 
 void lcdShowDebounce() {
@@ -377,7 +460,9 @@ void enterWifiState(WifiState s) {
                 wifiStateName(wifiState), wifiStateName(s));
   wifiState = s;
   wifiStateEnteredAt = millis();
-  if (nfcState == NfcState::IDLE) lcdUpdateWifiLine();
+  // Lien (re)etabli : on verifie le serveur dans la foulee (V2.3)
+  if (s == WifiState::CONNECTED) nextHeartbeatAt = millis() + 5000;
+  if (nfcState == NfcState::IDLE) lcdStatusLines();
 }
 
 // Reconnexion complete : on coupe franchement la radio avant de relancer,
@@ -385,10 +470,12 @@ void enterWifiState(WifiState s) {
 void forceWifiReconnect(const char* why) {
   Serial.printf("[%s] WIFI Reconnexion forcee : %s\n", getTimeStr().c_str(), why);
   wifiReconnects++;
+  blackbox::cur().wifiRecon++;
   netFailStreak = 0;
   WiFi.disconnect(true);      // true : coupe aussi la radio
   delay(100);
   enterWifiState(WifiState::DISCONNECTED);
+  blackboxSave();             // evenement rare et important : ecrit tout de suite
 }
 
 // ===== Gestion WiFi (reconnexions en cours d'execution) =====
@@ -432,7 +519,14 @@ void handleWifi() {
         lastWifiHealth = now;
         if ((uint32_t)WiFi.localIP() == 0) {
           forceWifiReconnect("associe mais sans adresse IP");
-        } else if (netFailStreak >= NET_FAIL_MAX) {
+        } else if (netFailStreak >= NET_FAIL_MAX &&
+                   (lastForcedRecon == 0 || now - lastForcedRecon >= reconBackoffMs)) {
+          // Premiere reconnexion : immediate. Si elle ne repare rien (aucun
+          // echange reussi depuis), le probleme est sans doute cote serveur :
+          // la suivante attend 10 min, puis 20, 40, 60 au plus.
+          lastForcedRecon = now;
+          reconBackoffMs  = reconBackoffMs ? min(reconBackoffMs * 2, RECON_BACKOFF_MAX_MS)
+                                           : RECON_BACKOFF_MIN_MS;
           forceWifiReconnect("serveur injoignable a repetition");
         }
       }
@@ -445,34 +539,148 @@ void handleWifi() {
   }
 }
 
-// ===== Surveillance du lecteur RC522 (V2.2) =====
-// Au repos, toutes les 30 s : le registre de version doit se lire (0x91/0x92
-// selon les clones) et l'antenne doit etre alimentee (TxControlReg bits 0-1).
-// Un lecteur fige rend 0x00/0xFF ou coupe son antenne : on le reinitialise.
-// Jamais pendant une lecture : PCD_Init reveille les cartes mises en sommeil.
+// ===== Lecteur RC522 : remise a zero, controle, surveillance (V2.3) =====
+
+// Vraie remise a zero materielle : NRSTPD (broche RST) a LOW coupe la puce
+// (power-down), le front montant la redemarre a neuf. C'est l'equivalent,
+// pour le lecteur, du debranchement que faisaient les salaries le matin.
+// Le redemarrage logiciel (ESP.restart, reboot de 3 h) ne le faisait PAS :
+// le RC522 restait alimente, dans son etat bloque.
+void rc522HardReset() {
+  pinMode(RST_PIN, OUTPUT);
+  digitalWrite(RST_PIN, LOW);
+  delay(5);                    // datasheet : > 100 ns ; on laisse la puce s'eteindre
+  digitalWrite(RST_PIN, HIGH); // RST tenue haute en permanence : plus d'entree flottante
+  delay(50);                   // demarrage de l'oscillateur (datasheet 8.8.2)
+  mfrc522.PCD_Init();          // + soft reset, configuration, antenne
+  lastRc522Reset = millis();
+  // Photo des registres que PCD_Init vient d'ecrire : le controle compare a
+  // cette photo et non a des constantes (un clone peut relire autrement).
+  rc522Snap[0] = mfrc522.PCD_ReadRegister(MFRC522::TModeReg);
+  rc522Snap[1] = mfrc522.PCD_ReadRegister(MFRC522::TPrescalerReg);
+  rc522Snap[2] = mfrc522.PCD_ReadRegister(MFRC522::TxASKReg);
+  rc522Snap[3] = mfrc522.PCD_ReadRegister(MFRC522::ModeReg);
+}
+
+// Remise a zero en service (preventive ou sur defaut).
+// Piege : couper l'antenne re-alimente un badge laisse en permanence sur le
+// lecteur ; il se presenterait ensuite comme un NOUVEAU badge -> pointage
+// fantome toutes les 30 min. On le cherche juste apres la remise a zero (3
+// essais) et on le met en sommeil (HaltA) sans pointer ; son UID est retenu.
+// Retourne true si un badge NOUVEAU a ete vu (remise a zero sur presence :
+// c'est le salarie qui badge), et le laisse alors selectionne pour CARD_READ.
+bool rc522ResetInService(bool presenceTriggered) {
+  rc522HardReset();
+  for (int i = 0; i < 3; i++) {
+    delay(5);                  // mise sous tension d'un badge (ISO 14443 : ~5 ms)
+    if (!mfrc522.PICC_IsNewCardPresent() || !mfrc522.PICC_ReadCardSerial()) continue;
+    String uid = readUidHex();
+    if (presenceTriggered && uid != parkedUid) return true;   // vrai pointage
+    parkedUid = uid;
+    Serial.printf("[%s] NFC  Badge laisse sur le lecteur (UID %s) : mis en sommeil, pas de pointage\n",
+                  getTimeStr().c_str(), uid.c_str());
+    mfrc522.PICC_HaltA();
+    return false;
+  }
+  return false;
+}
+
+// Controle complet du lecteur. Retourne blackbox::FAULT_NONE si tout va bien.
+//  1. VersionReg lisible          -> la liaison SPI repond
+//  2. antenne alimentee           -> TxControlReg bits 0-1
+//  3. registres de PCD_Init()     -> compares a la photo prise apres la
+//                                    remise a zero : s'ils ont change, la puce
+//                                    a redemarre seule (micro-coupure)
+//  4. calcul de CRC par la puce   -> le coeur fonctionne vraiment ; une puce
+//                                    figee echoue ici avec des registres normaux
+// Limite : le test CRC prouve que le coeur numerique fonctionne, pas la
+// partie radio ; celle-ci est couverte par les remises a zero preventives.
+// Duree : < 1 ms si OK, 90 ms au pire (timeout du CRC).
+uint8_t rc522Check(byte* versionOut = nullptr) {
+  byte v = mfrc522.PCD_ReadRegister(MFRC522::VersionReg);
+  if (versionOut) *versionOut = v;
+  if (v == 0x00 || v == 0xFF) return blackbox::FAULT_SPI;
+
+  if ((mfrc522.PCD_ReadRegister(MFRC522::TxControlReg) & 0x03) != 0x03)
+    return blackbox::FAULT_ANTENNA;
+
+  // Surchauffe : la puce coupe elle-meme son antenne (ErrorReg.TempErr)
+  if (mfrc522.PCD_ReadRegister(MFRC522::ErrorReg) & 0x40)
+    return blackbox::FAULT_ANTENNA;
+
+  if (mfrc522.PCD_ReadRegister(MFRC522::TModeReg)      != rc522Snap[0] ||
+      mfrc522.PCD_ReadRegister(MFRC522::TPrescalerReg) != rc522Snap[1] ||
+      mfrc522.PCD_ReadRegister(MFRC522::TxASKReg)      != rc522Snap[2] ||
+      mfrc522.PCD_ReadRegister(MFRC522::ModeReg)       != rc522Snap[3])
+    return blackbox::FAULT_REGS;
+
+  static const byte probe[2] = {0x12, 0x34};
+  byte res[2] = {0, 0};
+  if (mfrc522.PCD_CalculateCRC((byte*)probe, 2, res) != MFRC522::STATUS_OK)
+    return blackbox::FAULT_CRC;
+  uint16_t expected = crcA(probe, 2);
+  if (res[0] != (expected & 0xFF) || res[1] != (expected >> 8))
+    return blackbox::FAULT_CRC;
+
+  return blackbox::FAULT_NONE;
+}
+
+// Defaut constate : on le consigne, on remet a zero, on reverifie.
+void rc522Recover(uint8_t kind, byte v) {
+  rc522Resets++;
+  blackbox::Session& bb = blackbox::cur();
+  bb.readerFaults++;
+  bb.lastReaderFault = epochNow();
+  bb.lastFaultKind   = kind;
+  Serial.printf("[%s] NFC  Lecteur en defaut (%s, version 0x%02X) -> remise a zero materielle #%u\n",
+                getTimeStr().c_str(), blackbox::faultName(kind), v, (unsigned)rc522Resets);
+  rc522ResetInService(false);
+  uint8_t k2 = rc522Check(&v);
+  Serial.printf("[%s] NFC  Apres remise a zero : %s (version 0x%02X)\n", getTimeStr().c_str(),
+                k2 == blackbox::FAULT_NONE ? "OK" : blackbox::faultName(k2), v);
+  setReaderFaulty(k2 != blackbox::FAULT_NONE);
+  blackboxSave();
+}
+
+// Au repos uniquement : jamais pendant une lecture (PCD_Init reveillerait
+// les cartes mises en sommeil et casserait l'echange en cours).
 void handleRc522Health() {
   if (nfcState != NfcState::IDLE) return;
   unsigned long now = millis();
+  byte v = 0;
+
+  // 1) Remise a zero preventive : premiere presence du matin, ou 30 min ecoulees
+  //    La periodique attend que personne ne soit devant (pas de badge avale).
+  //    Au-dela de 60 min, on la fait quand meme (capteur bloque a l'etat haut).
+  bool periodic = (now - lastRc522Reset >= RC522_PREVENTIVE_MS &&
+                   now - lastPresenceTime >= HEARTBEAT_QUIET_MS) ||
+                  (now - lastRc522Reset >= 2 * RC522_PREVENTIVE_MS);
+  if (rc522ResetRequested || periodic) {
+    bool onPresence = rc522ResetRequested;
+    rc522ResetRequested = false;
+    bool cardSeen = rc522ResetInService(onPresence);
+    rc522Preventive++;
+    blackbox::cur().readerPrev++;
+    Serial.printf("[%s] NFC  Remise a zero preventive (%s)\n", getTimeStr().c_str(),
+                  onPresence ? "presence apres inactivite" : "periodique");
+    lastRc522Check = now;
+    if (cardSeen) {                    // le salarie badgeait pendant la remise a zero
+      enterNfcState(NfcState::CARD_READ);
+      return;                          // controle au prochain passage au repos
+    }
+    uint8_t k = rc522Check(&v);
+    if (k != blackbox::FAULT_NONE) rc522Recover(k, v);
+    else                           setReaderFaulty(false);
+    if (onPresence) blackboxSave();    // la fenetre critique du matin est consignee
+    return;
+  }
+
+  // 2) Controle toutes les 30 s
   if (now - lastRc522Check < RC522_CHECK_MS) return;
   lastRc522Check = now;
-
-  byte v  = mfrc522.PCD_ReadRegister(MFRC522::VersionReg);
-  byte tx = mfrc522.PCD_ReadRegister(MFRC522::TxControlReg);
-  bool versionOk = (v != 0x00 && v != 0xFF);
-  bool antennaOk = ((tx & 0x03) == 0x03);
-  if (versionOk && antennaOk) return;
-
-  rc522Resets++;
-  Serial.printf("[%s] NFC  Lecteur anormal (version 0x%02X, TxControl 0x%02X) -> reinitialisation #%u\n",
-                getTimeStr().c_str(), v, tx, (unsigned)rc522Resets);
-  mfrc522.PCD_Reset();
-  delay(50);
-  mfrc522.PCD_Init();
-  delay(50);
-  v = mfrc522.PCD_ReadRegister(MFRC522::VersionReg);
-  Serial.printf("[%s] NFC  Apres reinitialisation : version 0x%02X (%s)\n",
-                getTimeStr().c_str(), v,
-                (v == 0x00 || v == 0xFF) ? "TOUJOURS EN ERREUR" : "OK");
+  uint8_t k = rc522Check(&v);
+  if (k == blackbox::FAULT_NONE) { setReaderFaulty(false); return; }
+  rc522Recover(k, v);
 }
 
 // ===== Redemarrage preventif (V2.2) =====
@@ -499,6 +707,7 @@ void handleScheduledReboot() {
   lcdPrintLine(1, "--------------------");
   lcdPrintLine(2, "Redemarrage...");
   lcdPrintLine(3, "");
+  blackboxSave();             // la session close reste lisible par diag
   Serial.flush();
   delay(500);
   ESP.restart();
@@ -523,6 +732,48 @@ void watchdogStart() {
 }
 
 // ===== Communication HTTP =====
+constexpr int API_BEGIN_FAILED = -1000;   // URL malformee (http.begin refuse)
+
+// Unique point d'envoi vers l'API Dolibarr : pointage, battement de coeur et
+// test de la page de parametrage passent tous par ici (V2.3).
+int apiPost(const String& body, String* resp, uint16_t timeoutMs) {
+  esp_task_wdt_reset();                   // deux echanges lents dans la meme boucle > 60 s
+  WiFiClientSecure client;
+  client.setInsecure();                   // TODO prod : valider le certificat du serveur
+  client.setHandshakeTimeout(TLS_HANDSHAKE_S);   // V2.3 : 120 s par defaut > chien de garde
+
+  HTTPClient http;
+  http.setConnectTimeout(timeoutMs);
+  http.setTimeout(timeoutMs);
+  if (!http.begin(client, CFG.apiUrl)) return API_BEGIN_FAILED;
+  http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+
+  int code = http.POST(body);
+  if (resp) *resp = (code > 0) ? http.getString() : String("");
+  http.end();
+  return code;
+}
+
+// Bilan reseau d'un echange : alimente la surveillance WiFi, l'ecran et la
+// boite noire. Seuls les echecs de transport comptent (un refus du serveur
+// prouve au contraire que le reseau fonctionne).
+void noteNetResult(int code) {
+  if (code == API_BEGIN_FAILED) return;   // URL malformee : configuration, pas reseau
+  if (code > 0) {
+    netFailStreak  = 0;
+    reconBackoffMs = 0;                   // le lien fonctionne : recul remis a zero
+    lastForcedRecon = 0;
+    nextHeartbeatAt = millis() + HEARTBEAT_MS;   // un pointage reussi vaut battement
+    hbRequested     = false;
+    setServerOk(true);
+  } else {
+    netFailStreak++;
+    blackbox::cur().netFails++;
+    blackbox::cur().lastNetFail = epochNow();
+    if (netFailStreak >= SERVER_KO_DISPLAY) setServerOk(false);   // pas d'alarme sur un echec isole
+  }
+}
+
 PunchResult sendPunch(const String& uid) {
   PunchResult r;
 
@@ -532,24 +783,13 @@ PunchResult sendPunch(const String& uid) {
     return r;
   }
 
-  WiFiClientSecure client;
-  client.setInsecure();                 // TODO prod : valider le certificat du serveur
-
-  HTTPClient http;
-  http.setConnectTimeout(8000);
-  http.setTimeout(8000);
-  http.begin(client, CFG.apiUrl);
-  http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-
-  String body = "key=" + String(CFG.apiKey) + "&uid=" + uid;
-  int code = http.POST(body);
+  String resp;
+  int code = apiPost("key=" + String(CFG.apiKey) + "&uid=" + uid, &resp, 8000);
   r.httpCode = code;
+  noteNetResult(code);
 
   if (code > 0) {
-    netFailStreak = 0;                  // le serveur a repondu : le reseau fonctionne
-    String resp = http.getString();
     Serial.printf("[%s] HTTP %d : %s\n", getTimeStr().c_str(), code, resp.c_str());
-
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, resp);
     if (!err) {
@@ -564,14 +804,44 @@ PunchResult sendPunch(const String& uid) {
       Serial.printf("[%s] HTTP Erreur JSON: %s\n", getTimeStr().c_str(), err.c_str());
     }
   } else {
-    netFailStreak++;                    // reseau/DNS/TLS : compte pour la surveillance WiFi
     r.status = "NETERR";
     Serial.printf("[%s] HTTP Echec: %s (echec consecutif n°%d)\n", getTimeStr().c_str(),
-                  http.errorToString(code).c_str(), netFailStreak);
+                  HTTPClient::errorToString(code).c_str(), netFailStreak);
   }
-
-  http.end();
   return r;
+}
+
+// ===== Battement de coeur serveur (V2.3) =====
+// Requete "UID vide" : le module repond 400 / NO_UID sans rien ecrire en base.
+// Toute reponse HTTP prouve que WiFi + DNS + TLS + serveur fonctionnent.
+// Au bout de NET_FAIL_MAX echecs, handleWifi() force la reconnexion complete.
+void handleHeartbeat() {
+  if (wifiState != WifiState::CONNECTED || portalActive) return;
+  if (nfcState != NfcState::IDLE || !CFG.apiUrl[0]) return;
+  unsigned long now = millis();
+  bool onPresence = hbRequested;
+  if (!onPresence && (long)(now - nextHeartbeatAt) < 0) return;
+
+  // Battement periodique alors que quelqu'un est devant : on ne bloque pas la
+  // boucle pour une requete de fond (sauf capteur bloque a l'etat haut).
+  // Celui de la presence, lui, part tout de suite : c'est son role.
+  bool someoneThere = (now - lastPresenceTime) < HEARTBEAT_QUIET_MS;
+  if (!onPresence && someoneThere && (now - nextHeartbeatAt) < HEARTBEAT_MS) return;
+  hbRequested = false;
+
+  // action=ping : le module (>= 19/10/2026) repond 200 PONG sans rien ecrire.
+  // Un module plus ancien l'ignore et repond 400 NO_UID : ca reste une
+  // reponse HTTP, donc la preuve que le lien fonctionne.
+  int code = apiPost("key=" + String(CFG.apiKey) + "&action=ping", nullptr, HEARTBEAT_TIMEOUT_MS);
+  noteNetResult(code);
+  if (code > 0) {
+    hbFailStreak = 0;                     // nextHeartbeatAt repousse par noteNetResult
+  } else {
+    hbFailStreak++;
+    Serial.printf("[%s] HTTP Battement de coeur en echec : %s (n°%d)\n", getTimeStr().c_str(),
+                  HTTPClient::errorToString(code).c_str(), hbFailStreak);
+    nextHeartbeatAt = millis() + (hbFailStreak < NET_FAIL_MAX ? HEARTBEAT_RETRY_MS : HEARTBEAT_SLOW_MS);
+  }
 }
 
 // ===== Configuration par USB : commandes materielles =====
@@ -629,6 +899,12 @@ static size_t hookStatus(char* out, size_t outSize) {
   doc["wifi_recon"]   = wifiReconnects;
   doc["rc522_resets"] = rc522Resets;
   doc["rc522_ver"]    = mfrc522.PCD_ReadRegister(MFRC522::VersionReg);
+  // V2.3
+  doc["rc522_fault"]  = rc522Faulty;
+  doc["rc522_prev"]   = rc522Preventive;
+  doc["server_ok"]    = serverOk;
+  if (lastServerOkMs) doc["server_ok_age_s"] = (uint32_t)((millis() - lastServerOkMs) / 1000);
+  else                doc["server_ok_age_s"] = -1;      // jamais joint depuis le demarrage
   return jsonToFragment(doc, out, outSize);
 }
 
@@ -649,25 +925,15 @@ static size_t hookApiTest(char* out, size_t outSize) {
     return jsonToFragment(doc, out, outSize);
   }
 
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient http;
-  http.setConnectTimeout(8000);
-  http.setTimeout(8000);
-
-  if (!http.begin(client, CFG.apiUrl)) {
+  String resp;
+  int code = apiPost("key=" + String(CFG.apiKey) + "&uid=", &resp, 8000);   // UID vide : aucun pointage cree
+  if (code == API_BEGIN_FAILED) {
     doc["verdict"] = "bad_url";
     doc["message"] = "URL malformee";
     return jsonToFragment(doc, out, outSize);
   }
-  http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-
-  String body = "key=" + String(CFG.apiKey) + "&uid=";   // UID vide : aucun pointage cree
-  int code = http.POST(body);
+  noteNetResult(code);
   doc["http"] = code;
-
-  String resp = (code > 0) ? http.getString() : String("");
-  http.end();
 
   // Le module renvoie du JSON ; une page d'erreur serveur n'en est pas.
   JsonDocument rd;
@@ -700,14 +966,30 @@ static size_t hookApiTest(char* out, size_t outSize) {
   return jsonToFragment(doc, out, outSize);
 }
 
-static void hookReboot() { ESP.restart(); }
+static void hookReboot() { blackboxSave(); ESP.restart(); }
 
-static const serialcfg::Hooks CFG_HOOKS = { hookWifiScan, hookStatus, hookApiTest, hookReboot };
+// Boite noire (V2.3) : survit au debranchement
+static size_t hookDiag(char* out, size_t outSize) {
+  return blackbox::toJsonFragment(out, outSize, epochNow(), (uint32_t)(millis() / 1000));
+}
+static void hookDiagClear() {
+  blackbox::clear();
+  Serial.printf("[%s] SYS  Boite noire effacee\n", getTimeStr().c_str());
+}
+
+static const serialcfg::Hooks CFG_HOOKS = { hookWifiScan, hookStatus, hookApiTest, hookReboot,
+                                            hookDiag, hookDiagClear };
 
 // ===== Gestion NFC =====
 void handleNfcIdle() {
   if (!mfrc522.PICC_IsNewCardPresent()) return;
   if (!mfrc522.PICC_ReadCardSerial())   return;
+  // Filet : le badge laisse sur le lecteur, rate par les essais de
+  // rc522ResetInService, ne doit pas pointer juste apres une remise a zero.
+  if (parkedUid.length() && millis() - lastRc522Reset < 3000 && readUidHex() == parkedUid) {
+    mfrc522.PICC_HaltA();
+    return;
+  }
   enterNfcState(NfcState::CARD_READ);
 }
 
@@ -715,6 +997,8 @@ void handleNfcCardRead() {
   wakeScreen();
   String uid = readUidHex();
   unsigned long now = millis();
+  blackbox::cur().badges++;               // le lecteur fonctionne : preuve pour diag
+  blackbox::cur().lastBadge = epochNow();
 
   if (uid == lastUid && (now - lastUidTime) < CFG.debounceMs) {
     Serial.printf("[%s] NFC  IGNORE %s (debounce)\n", getTimeStr().c_str(), uid.c_str());
@@ -742,6 +1026,7 @@ void handleNfcCardRead() {
   }
 
   mfrc522.PICC_HaltA();
+  blackboxSave();                         // ~40 ecritures/jour : sans consequence
   enterNfcState(NfcState::COOLDOWN);
 }
 
@@ -766,23 +1051,46 @@ void handleNfc() {
 // wm.process() depuis loop(), et laisse donc la configuration par USB
 // disponible pendant toute sa duree.
 static WiFiManager wm;
-static bool portalActive = false;
+// portalActive : declare avec les variables globales (utilise par le battement de coeur)
 
 // ===== Reset Wifi par badge maintenu au demarrage =====
 // Astuce de terrain : si l'admin tient un badge contre le lecteur dans les
 // 3 premieres secondes du boot, on efface la configuration WiFi sauvee.
 // La pointeuse repassera alors en mode portail pour saisir un nouveau reseau.
 bool detectBadgeForReset() {
+  // V2.3 : le badge doit etre vu, PUIS encore present 3 s plus tard. Un badge
+  // effleure en rebranchant n'efface plus la configuration WiFi.
   unsigned long t0 = millis();
+  String uid = "";
+  unsigned long seenAt = 0;
   while (millis() - t0 < WM_RESET_WINDOW_MS) {
     if (mfrc522.PICC_IsNewCardPresent() && mfrc522.PICC_ReadCardSerial()) {
+      uid = readUidHex();
+      seenAt = millis();
       mfrc522.PICC_HaltA();
-      return true;
+      break;
     }
     serialcfg::handle();   // la configuration USB reste disponible
     delay(20);
   }
-  return false;
+  if (!seenAt) return false;
+
+  lcdPrintLine(2, "Gardez le badge 3 s");
+  lcdPrintLine(3, "= reset WiFi");
+  while (millis() - seenAt < 3000) { serialcfg::handle(); delay(20); }
+
+  // WUPA reveille le badge mis en sommeil : il repond s'il est toujours la
+  byte atqa[2]; byte atqaSize = sizeof(atqa);
+  bool still = (mfrc522.PICC_WakeupA(atqa, &atqaSize) == MFRC522::STATUS_OK) &&
+               mfrc522.PICC_ReadCardSerial() && readUidHex() == uid;
+  mfrc522.PICC_HaltA();
+  if (!still) {
+    Serial.println("WIFI Badge retire avant 3 s : configuration WiFi conservee");
+    lcdPrintLine(2, "Reset WiFi annule");
+    lcdPrintLine(3, "");
+    delay(1000);
+  }
+  return still;
 }
 
 // ===== Configuration WiFi au demarrage (WiFiManager) =====
@@ -877,6 +1185,9 @@ void setup() {
   // ── Configuration persistante (NVS) : AVANT tout le reste ──────────
   if (!cfgstore::begin()) Serial.println("CFG  ERREUR : NVS indisponible, valeurs d'usine utilisees");
   serialcfg::begin(CFG_HOOKS);   // configuration par USB, disponible des le demarrage
+  blackbox::begin((uint8_t)esp_reset_reason());   // fige la session precedente (V2.3)
+  setenv("TZ", CFG.timezone, 1);  // dates de la boite noire en heure locale, avant meme le NTP
+  tzset();
 
   Serial.println();
   Serial.println("=== DoliExpert Timeclock V" FW_VERSION " ===");
@@ -886,19 +1197,24 @@ void setup() {
                 cfgstore::isProvisioned() ? "oui" : "non");
   Serial.printf("SYS  Cause du redemarrage : %s\n", resetReasonName());
 
-  // ── Init SPI + RC522 ───────────────────────────────────────────────
-  SPI.begin();
-  mfrc522.PCD_Init();
-  delay(50);
-  byte v = mfrc522.PCD_ReadRegister(MFRC522::VersionReg);
-  Serial.printf("Version firmware RC522: 0x%02X\n", v);
-  Serial.println(v == 0x00 || v == 0xFF ? "ERREUR SPI" : "SPI OK.");
-
   // ── Init LCD ───────────────────────────────────────────────────────
   Wire.begin(21, 22);
   int lcdStatus = lcd.begin(LCD_COLS, LCD_ROWS);
   if (lcdStatus) Serial.printf("ERREUR init LCD (code %d)\n", lcdStatus);
   else           Serial.println("LCD 20x4 initialise.");
+
+
+  // ── Init SPI + RC522 ───────────────────────────────────────────────
+  // V2.3 : remise a zero MATERIELLE a chaque demarrage, y compris apres le
+  // reboot de 3 h ou un chien de garde (le lecteur restait alors dans son etat).
+  SPI.begin();
+  rc522HardReset();
+  byte v = 0;
+  uint8_t k = rc522Check(&v);
+  Serial.printf("Version firmware RC522: 0x%02X\n", v);
+  Serial.printf("Controle lecteur : %s\n", k == blackbox::FAULT_NONE ? "OK (SPI, antenne, registres, CRC)"
+                                                                     : blackbox::faultName(k));
+  if (k != blackbox::FAULT_NONE) rc522Recover(k, v);
 
   // ── PIR + Buzzer ───────────────────────────────────────────────────
   pinMode(PIR_PIN, INPUT);
@@ -907,12 +1223,19 @@ void setup() {
   digitalWrite(BUZZER_PIN, LOW);
 
   // ── Detection badge au boot = reset WiFi ───────────────────────────
-  lcdPrintLine(0, "Demarrage...");
-  lcdPrintLine(1, "--------------------");
-  lcdPrintLine(2, "Badge = reset WiFi");
-  lcdPrintLine(3, "3 sec restantes");
+  // V2.3 : uniquement a la mise sous tension (geste volontaire de l'admin).
+  // Avant, un badge laisse sur le lecteur pendant le reboot de 3 h ou un
+  // redemarrage par chien de garde effacait la configuration WiFi.
+  esp_reset_reason_t rr = esp_reset_reason();
+  bool resetWindow = (rr == ESP_RST_POWERON || rr == ESP_RST_EXT || rr == ESP_RST_UNKNOWN);
+  if (resetWindow) {
+    lcdPrintLine(0, "Demarrage...");
+    lcdPrintLine(1, "--------------------");
+    lcdPrintLine(2, "Badge = reset WiFi");
+    lcdPrintLine(3, "3 sec restantes");
+  }
 
-  if (detectBadgeForReset()) {
+  if (resetWindow && detectBadgeForReset()) {
     Serial.println("WIFI Badge detecte au boot, reset de la configuration");
     lcdPrintLine(0, "Reset WiFi effectue");
     lcdPrintLine(1, "--------------------");
@@ -926,9 +1249,10 @@ void setup() {
   setupWifiPortal();
 
   // ── Pret a pointer ────────────────────────────────────────────────
-  lcdShowIdle();
-  lastRc522Check = millis();
-  lastWifiHealth = millis();
+  if (!portalActive) lcdShowIdle();   // sinon on effacerait les consignes du portail
+  lastRc522Check   = millis();
+  lastWifiHealth   = millis();
+  lastBlackboxSave = millis();
 
   Serial.println();
   Serial.println("Pret.");
@@ -950,8 +1274,11 @@ void loop() {
   handleNtp();
   handlePresence();
   handleBuzzer();
-  handleRc522Health();      // V2.2 : lecteur fige -> reinitialisation
+  handleRc522Health();      // V2.3 : controle complet + remise a zero preventive
+  handleHeartbeat();        // V2.3 : lien serveur verifie a la presence + toutes les 30 min
   handleScheduledReboot();  // V2.2 : redemarrage preventif nocturne
+
+  if (millis() - lastBlackboxSave >= BLACKBOX_SAVE_MS) blackboxSave();   // n'ecrit que si changement
 
   if (nfcState == NfcState::IDLE && millis() - lastClockRefresh >= CLOCK_REFRESH_MS) {
     lastClockRefresh = millis();

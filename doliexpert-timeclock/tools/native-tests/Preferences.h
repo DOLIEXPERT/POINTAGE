@@ -18,6 +18,13 @@ public:
   }
   size_t putUInt(const char* k, uint32_t v){ U[k]=v; return 4; }
   uint32_t getUInt(const char* k, uint32_t def){ auto it=U.find(k); return it==U.end()?def:it->second; }
+  // Blobs (boite noire V2.3) : stockes comme chaines binaires
+  size_t putBytes(const char* k, const void* v, size_t n){ S[std::string("b:")+k]=std::string((const char*)v,n); return n; }
+  size_t getBytesLength(const char* k){ auto it=S.find(std::string("b:")+k); return it==S.end()?0:it->second.size(); }
+  size_t getBytes(const char* k, void* out, size_t max){
+    auto it=S.find(std::string("b:")+k); if(it==S.end()) return 0;
+    size_t n=it->second.size()<max?it->second.size():max; memcpy(out,it->second.data(),n); return n;
+  }
   bool clear(){ S.clear(); U.clear(); return true; }
   void end(){ open=false; }
   static void wipe(){ S.clear(); U.clear(); }

@@ -18,7 +18,13 @@
 //   2.2 (29/09/2026) : robustesse 24/7 - reconnexion WiFi forcee sur lien
 //   mort, surveillance du RC522, redemarrage preventif nocturne, chien de
 //   garde materiel, compteurs de diagnostic dans "status".
-#define FW_VERSION "2.2"
+//   2.3 (19/10/2026) : pointeuse muette le matin (CM Service) - vraie remise
+//   a zero materielle du RC522 par sa broche RST, test fonctionnel du lecteur
+//   (registres + calcul CRC par la puce), reinitialisation preventive au repos
+//   et a la premiere presence apres inactivite, battement de coeur serveur
+//   (action=ping) a la premiere presence et toutes les 30 min, boite noire en NVS (commande diag), etat du lecteur et
+//   du serveur affiche a l'ecran.
+#define FW_VERSION "2.3"
 
 // Version du protocole de configuration sur port USB. A incrementer si le
 // format des echanges change de facon incompatible avec la page web.

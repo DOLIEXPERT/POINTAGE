@@ -175,7 +175,7 @@
 // Portees definies dans include/config.h
 const CFG_LOCAL = 1, CFG_SERVER = 2, CFG_SECRET = 4;
 const PREFIX = "#CFG#";
-const PAGE_VERSION = "1.2";
+const PAGE_VERSION = "1.3";
 const BAUD = 115200;
 
 const $ = (id) => document.getElementById(id);
@@ -256,6 +256,9 @@ async function connect() {
       banner("Cette page attend le protocole v1, la pointeuse annonce v" + hello.proto +
              ". Certaines fonctions peuvent ne pas repondre.", "warn");
     await loadAll();
+    // 1.3 : efface le message « Demarrage de la pointeuse en cours… » affiche
+    // pendant la poignee de main (il restait a l'ecran une fois connecte).
+    banner("Pointeuse detectee, parametres charges.", "ok");
   } catch (e) {
     // La pointeuse peut mettre longtemps a repondre : sur un site ou le WiFi
     // n'est pas encore configure, elle passe d'abord par ses tentatives de
@@ -336,7 +339,21 @@ function handleLine(line) {
   }
 }
 
-function send(cmd, extra, timeoutMs) {
+// 1.3 : une ligne recue abimee par la pointeuse (« JSON invalide ») n'a rien
+// execute : on la renvoie une fois. Le firmware 3.2 joint ce qu'il a recu
+// (champs rx / rxlen), visible dans la console, pour en trouver la cause.
+async function send(cmd, extra, timeoutMs) {
+  try {
+    return await sendOnce(cmd, extra, timeoutMs);
+  } catch (e) {
+    if (!/^JSON invalide/.test(e.message)) throw e;
+    log("--- commande mal recue par la pointeuse, nouvel essai ---", "sys");
+    await sleep(200);
+    return await sendOnce(cmd, extra, timeoutMs);
+  }
+}
+
+function sendOnce(cmd, extra, timeoutMs) {
   if (!writer) return Promise.reject(new Error("port ferme"));
   if (pending) return Promise.reject(new Error("une commande est deja en cours"));
   const payload = JSON.stringify(Object.assign({ cmd }, extra || {}));

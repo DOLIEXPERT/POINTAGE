@@ -22,6 +22,8 @@
 //   status   etat courant : WiFi, IP, RSSI, heure    (materiel)
 //   test     teste l'API Dolibarr sans rien ecrire   (materiel)
 //   reboot   redemarre la pointeuse                  (materiel)
+//   diag     boite noire : historique qui survit au debranchement (V2.3)
+//   diagclear  efface la boite noire (avant livraison)          (V2.3)
 //
 #include <stddef.h>
 #include <stdint.h>
@@ -41,6 +43,10 @@ struct Hooks {
   size_t (*status)(char* out, size_t outSize);
   size_t (*apiTest)(char* out, size_t outSize);
   void   (*reboot)();
+  // V2.3 : boite noire. Ajoutes en fin de structure : un initialiseur a
+  // quatre elements (ancien code, tests) laisse ces deux hooks a nullptr.
+  size_t (*diag)(char* out, size_t outSize);
+  void   (*diagClear)();
 };
 
 void begin(const Hooks& h);
