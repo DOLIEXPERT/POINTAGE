@@ -5,8 +5,15 @@
 ModuleDolipointageDescription=Système de pointage QR Code pour ateliers
 
 # ─── Menus ──────────────────────────────────────────────────────────
+MenuPointageMonEspace=Mon espace
 MenuPointageTableauBord=Tableau de bord
-MenuPointagePlanning=Planning hebdomadaire
+# « Horaires appliqués » fait la paire avec « Plannings prévisionnels » :
+# on saisit dans l'un, on constate dans l'autre. Le nom a changé le 04/09/2026,
+# quand l'écran a cessé d'être hebdomadaire pour porter deux vues.
+MenuPointagePlanning=Horaires appliqués
+MenuPointagePlanningsPrev=Plannings prévisionnels
+MenuPointageConges=Congés & absences justifiées
+MenuPointageJustifications=Retards et dépassements
 MenuPointageListe=Liste des pointages
 MenuPointageQRCodes=Liens de pointage
 MenuPointageParametres=Paramètres
@@ -47,6 +54,7 @@ AnomalieRetard=Retard
 ParamModeJournee=Mode journée
 ParamModeJournee1=1 section (journée entière)
 ParamModeJournee2=2 sections (matin + après-midi)
+ParamModeJourneeAide=Ne s'applique qu'aux employés SANS planning hebdomadaire. Pour les autres, le nombre de badgeages suit leur planning : un créneau ce jour-là = une entrée et une sortie, deux créneaux = matin puis après-midi.
 ParamPauseActive=Déduction pause déjeuner
 ParamPauseDuree=Durée de la pause (minutes)
 ParamPauseSeuil=Seuil déclenchement (minutes de travail)

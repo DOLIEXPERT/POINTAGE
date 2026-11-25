@@ -1,0 +1,15 @@
+# Artefacts de système de fichiers
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Archives de livraison — le dépôt fait foi, pas les zip
+*.zip
+*.tar
+*.tar.gz
+*.rar
+
+# Sauvegardes d'édition
+*.bak
+*.orig
+*~

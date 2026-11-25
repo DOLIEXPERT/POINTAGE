@@ -69,7 +69,7 @@ class modDolipointage extends DolibarrModules
         $this->descriptionlong = 'Module de pointage du personnel par QR Code. Chaque employé dispose d\'un QR Code personnel. Gestion des entrées/sorties, modes journée (1 ou 2 sections), alertes retard, tableau de bord RH et récapitulatifs mensuels PDF.';
 
         // Version du module (format X.Y.Z)
-        $this->version = '1.0.0';
+        $this->version = '1.2.0';
 
         // Clé unique (pour l'update check — laisser vide pour un module custom)
         $this->const_name = 'MAIN_MODULE_' . strtoupper($this->name);
@@ -131,56 +131,155 @@ class modDolipointage extends DolibarrModules
         ];
 
         // ─────────────────────────────────────────────────────────────
+        // TRAVAUX PLANIFIÉS
+        //
+        // Le contrôle du soir existait depuis l'origine dans la classe métier,
+        // mais rien ne l'appelait : l'alerte reposait entièrement sur un
+        // automate externe (n8n) qui se contentait de lire une API et de
+        // recopier un message — au prix d'un jeton Telegram exposé dans la
+        // réponse de cette API.
+        //
+        // Déclaré ici, le job est créé à l'activation du module, visible dans
+        // Accueil → Outils d'administration → Travaux planifiés, avec sa date
+        // de dernière exécution et son dernier retour.
+        //
+        // Prérequis : le module « Travaux planifiés » doit être activé ET une
+        // tâche cron côté hébergeur doit appeler scripts/cron/cron_run_jobs.php.
+        // Sans elle, Dolibarr n'exécute rien de lui-même.
+        // ─────────────────────────────────────────────────────────────
+
+        // Première exécution calée sur l'heure choisie dans les paramètres du
+        // module. Elle reste modifiable ensuite sur la fiche du travail.
+        $heure_cron = getDolGlobalString('DOLIPOINTAGE_HEURE_CRON', '20:00');
+        $h_cron     = (int) substr($heure_cron, 0, 2);
+        $m_cron     = (int) substr($heure_cron, 3, 2);
+        $datestart  = dol_mktime($h_cron, $m_cron, 0, (int) date('m'), (int) date('d'), (int) date('Y'));
+
+        $this->cronjobs = [
+            0 => [
+                'label'         => 'DoliPointage — contrôle des sorties manquantes',
+                'jobtype'       => 'method',
+                'class'         => '/dolipointage/class/dolipointageevent.class.php',
+                'objectname'    => 'DolipointageEvent',
+                'method'        => 'cronControleSoir',
+                'parameters'    => '',
+                'comment'       => 'Enregistre une anomalie pour chaque employé entré sans être sorti, '
+                    . 'et prévient le chef d\'atelier sur Telegram. À exécuter une fois par jour, en fin de journée. '
+                    . 'DÉSACTIVÉ sur les instances dont la racine web ne s\'appelle pas htdocs : '
+                    . 'le contrôle y passe par scripts/run_cron.php, appelé par la cron de l\'hébergeur.',
+                'frequency'     => 1,
+                'unitfrequency' => 3600 * 24,
+                'priority'      => 50,
+                // DÉSACTIVÉ, et ce n'est pas une précaution : sur cette instance
+                // ce travail ne peut PAS s'exécuter.
+                //
+                // Le lanceur natif de Dolibarr cherche master.inc.php dans
+                // ../../htdocs/ ; la racine web s'appelle ici « gestion ». Le
+                // contrôle du soir passe donc par scripts/run_cron.php, appelé
+                // directement par la cron de l'hébergeur — et cet appel direct
+                // n'alimente pas le registre des travaux planifiés.
+                //
+                // Laissé à 1, le travail apparaissait « Programmé » avec des
+                // compteurs figés au jour de l'installation. Deux personnes ont
+                // conclu, le 02/09/2026, que le contrôle était arrêté depuis dix
+                // jours alors qu'il tournait tous les soirs. C'était le constat
+                // 4.30 : l'écran mentait, pas le dispositif.
+                //
+                // Désactivé plutôt que supprimé : l'entrée documente l'intention,
+                // et redevient utilisable telle quelle sur une installation à
+                // l'arborescence standard — il suffira d'y remettre 1.
+                'status'        => 0,
+                'test'          => 'isModEnabled("dolipointage")',
+                'datestart'     => $datestart,
+            ],
+        ];
+
+        // ─────────────────────────────────────────────────────────────
         // DROITS D'ACCÈS
-        // Format : [id_droit, libellé, '', 0/1=admin_only, droit_parent]
-        // Accessibles via $user->rights->dolipointage->...
+        // Format : [id, libellé, type, accordé_par_défaut (0/1), clé]
+        //
+        //   [0] L'id est dérivé de $this->numero (501000) → 501000xx.
+        //       L'ancienne plage 50100-50105 appartenait au module TakePOS
+        //       du cœur (numero 50100) : Dolibarr résolvant les libellés par
+        //       la clé de langue Permission<id> avant le libellé stocké,
+        //       le droit 50101 s'affichait « Utiliser le Point De Vente ».
+        //
+        //   [3] signifie « accordé par défaut à l'activation », et NON
+        //       « réservé aux administrateurs » comme l'annonçait le
+        //       commentaire d'origine.
+        //       TOUS les droits sont à 0, y compris 'monespace' : les
+        //       attributions passent exclusivement par les groupes Dolibarr
+        //       (Mécaniciens et CHAUFFEURS pour 'monespace', « Pointage —
+        //       responsable » pour les droits sensibles). Une réactivation du
+        //       module — voie normale d'évolution du schéma sur ce projet —
+        //       reste ainsi sans effet sur les droits déjà attribués.
+        //
+        // Testés via $user->hasRight('dolipointage', '<clé>')
         // ─────────────────────────────────────────────────────────────
         $this->rights_class = 'dolipointage';
 
-        // Compteur d'ID de droits (doit être unique dans tout Dolibarr)
-        // Préfixe basé sur le numéro de module : 5010xx
         $r = 0;
 
-        $this->rights[$r][0] = 50100; // ID unique
-        $this->rights[$r][1] = 'Lire les pointages';
+        // 50100001 — attribué par les groupes métier, jamais par défaut
+        $this->rights[$r][0] = $this->numero . sprintf('%02d', $r + 1);
+        $this->rights[$r][1] = 'Consulter son propre pointage et justifier ses heures supplémentaires';
         $this->rights[$r][2] = 'r';
-        $this->rights[$r][3] = 0;     // non réservé admin
-        $this->rights[$r][4] = 'lire';
-        $r++;
-
-        $this->rights[$r][0] = 50101;
-        $this->rights[$r][1] = 'Créer / modifier des pointages';
-        $this->rights[$r][2] = 'w';
         $this->rights[$r][3] = 0;
-        $this->rights[$r][4] = 'ecrire';
+        $this->rights[$r][4] = 'monespace';
         $r++;
 
-        $this->rights[$r][0] = 50102;
-        $this->rights[$r][1] = 'Corriger un pointage manuellement';
+        // 50100002 — consultation de TOUS les employés (ex-lire + ex-tableau_bord)
+        //
+        // ATTENTION — NE PAS RENOMMER CETTE CLÉ EN 'lire'. Voir SEC-19.
+        //
+        // User::addrights() du cœur ajoute automatiquement, en plus du droit
+        // demandé, celui du même module dont la clé vaut littéralement 'lire'.
+        // Mesuré le 20/08/2026 sur un compte vierge : accorder 'monespace'
+        // seul depuis une fiche utilisateur allumait aussi ce droit-ci, qui
+        // ouvre les pointages de TOUT LE MONDE — et six écrans acceptent
+        // ?fk_user= sans contrôle d'appartenance. Un mécanicien lisait le
+        // récapitulatif d'un collègue.
+        //
+        // Aucun droit du module ne portant plus la clé 'lire', le cœur ne
+        // trouve rien à ajouter. UserGroup::addrights() n'a jamais eu ce
+        // comportement : l'attribution par groupes était déjà sûre.
+        $this->rights[$r][0] = $this->numero . sprintf('%02d', $r + 1);
+        $this->rights[$r][1] = 'Consulter les pointages de tous les employés';
+        $this->rights[$r][2] = 'r';
+        $this->rights[$r][3] = 0;
+        $this->rights[$r][4] = 'consulter_tous';
+        $r++;
+
+        // 50100003
+        $this->rights[$r][0] = $this->numero . sprintf('%02d', $r + 1);
+        $this->rights[$r][1] = 'Corriger un pointage, saisir les congés, valider les justifications';
         $this->rights[$r][2] = 'w';
         $this->rights[$r][3] = 0;
         $this->rights[$r][4] = 'corriger';
         $r++;
 
-        $this->rights[$r][0] = 50103;
-        $this->rights[$r][1] = 'Accéder au tableau de bord RH';
-        $this->rights[$r][2] = 'r';
+        // 50100004 — droit du chef d'atelier sur les plannings
+        $this->rights[$r][0] = $this->numero . sprintf('%02d', $r + 1);
+        $this->rights[$r][1] = 'Gérer les plannings, les horaires et le périmètre des employés';
+        $this->rights[$r][2] = 'w';
         $this->rights[$r][3] = 0;
-        $this->rights[$r][4] = 'tableau_bord';
+        $this->rights[$r][4] = 'parametrer_employes';
         $r++;
 
-        $this->rights[$r][0] = 50104;
-        $this->rights[$r][1] = 'Administrer les paramètres du module';
+        // 50100005 — ex-gerer_tokens, élargi aux badges NFC
+        $this->rights[$r][0] = $this->numero . sprintf('%02d', $r + 1);
+        $this->rights[$r][1] = 'Attribuer et révoquer les badges NFC et les liens de pointage';
         $this->rights[$r][2] = 'w';
-        $this->rights[$r][3] = 1;    // réservé admin
+        $this->rights[$r][3] = 0;
+        $this->rights[$r][4] = 'gerer_acces';
+        $r++;
+
+        // 50100006 — paramètres techniques uniquement (clé API, alertes, mode)
+        $this->rights[$r][0] = $this->numero . sprintf('%02d', $r + 1);
+        $this->rights[$r][1] = 'Administrer les paramètres techniques du module';
+        $this->rights[$r][2] = 'w';
+        $this->rights[$r][3] = 0;
         $this->rights[$r][4] = 'administrer';
-        $r++;
-
-        $this->rights[$r][0] = 50105;
-        $this->rights[$r][1] = 'Générer et révoquer les QR Codes des employés';
-        $this->rights[$r][2] = 'w';
-        $this->rights[$r][3] = 1;
-        $this->rights[$r][4] = 'gerer_tokens';
 
         // ─────────────────────────────────────────────────────────────
         // MENUS
@@ -203,12 +302,34 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 310,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->rights->dolipointage->lire',
+            // Deux populations entrent par ici : le responsable, qui consulte
+            // tout le monde, et le salarié, qui ne consulte que lui-même. Sans
+            // le second terme, un employé n'ayant que 'monespace' ne verrait
+            // AUCUNE entrée Dolipointage et son espace serait inatteignable.
+            //
+            // L'url reste le tableau de bord : c'est index.php qui réoriente le
+            // salarié vers son espace, plutôt qu'un fichier d'aiguillage de plus.
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous") || $user->hasRight("dolipointage", "monespace")',
             'target'   => '',
             'user'     => 0,
         ];
 
         // ── LEFT : enfants directs du top (fk_menu = 'fk_mainmenu=dolipointage') ─
+        $this->menu[$r++] = [
+            'fk_menu'  => 'fk_mainmenu=dolipointage',
+            'type'     => 'left',
+            'titre'    => 'MenuPointageMonEspace',
+            'mainmenu' => 'dolipointage',
+            'leftmenu' => 'dolipointage_monespace',
+            'url'      => '/dolipointage/pointage/monespace.php',
+            'langs'    => 'dolipointage@dolipointage',
+            'position' => 5,
+            'enabled'  => 'isModEnabled("dolipointage")',
+            'perms'    => '$user->hasRight("dolipointage", "monespace")',
+            'target'   => '',
+            'user'     => 0,
+        ];
+
         $this->menu[$r++] = [
             'fk_menu'  => 'fk_mainmenu=dolipointage',
             'type'     => 'left',
@@ -219,7 +340,7 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 10,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->rights->dolipointage->tableau_bord',
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
             'target'   => '',
             'user'     => 0,
         ];
@@ -234,7 +355,27 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 20,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->rights->dolipointage->tableau_bord',
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
+            'target'   => '',
+            'user'     => 0,
+        ];
+
+        // Saisie des plannings prévisionnels et historique des bascules.
+        // Entrée de menu propre, et non un onglet sous « Paramètres » : ce
+        // dernier mène à setup.php, réservé à 'administrer'. Sans elle, un chef
+        // d'atelier détenant 'parametrer_employes' n'atteindrait pas l'écran
+        // que ce droit est justement censé lui ouvrir.
+        $this->menu[$r++] = [
+            'fk_menu'  => 'fk_mainmenu=dolipointage',
+            'type'     => 'left',
+            'titre'    => 'MenuPointagePlanningsPrev',
+            'mainmenu' => 'dolipointage',
+            'leftmenu' => 'dolipointage_plannings_prev',
+            'url'      => '/dolipointage/admin/planning.php',
+            'langs'    => 'dolipointage@dolipointage',
+            'position' => 22,
+            'enabled'  => 'isModEnabled("dolipointage")',
+            'perms'    => '$user->hasRight("dolipointage", "parametrer_employes")',
             'target'   => '',
             'user'     => 0,
         ];
@@ -242,15 +383,33 @@ class modDolipointage extends DolibarrModules
         $this->menu[$r++] = [
             'fk_menu'  => 'fk_mainmenu=dolipointage',
             'type'     => 'left',
-            'titre'    => '
-	Congés & Absences justifiées',
+            'titre'    => 'MenuPointageConges',
             'mainmenu' => 'dolipointage',
             'leftmenu' => 'dolipointage_conges',
             'url'      => '/dolipointage/pointage/conges.php',
             'langs'    => 'dolipointage@dolipointage',
             'position' => 25,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->rights->dolipointage->tableau_bord',
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
+            'target'   => '',
+            'user'     => 0,
+        ];
+
+        // Les depassements d'horaire, cote responsable. Sous 'consulter_tous'
+        // et non 'corriger' : l'ecran se lit sans pouvoir y ecrire, et un chef
+        // d'equipe qui consulte sans corriger doit pouvoir savoir ce qui a ete
+        // explique.
+        $this->menu[$r++] = [
+            'fk_menu'  => 'fk_mainmenu=dolipointage',
+            'type'     => 'left',
+            'titre'    => 'MenuPointageJustifications',
+            'mainmenu' => 'dolipointage',
+            'leftmenu' => 'dolipointage_justifications',
+            'url'      => '/dolipointage/pointage/justifications.php',
+            'langs'    => 'dolipointage@dolipointage',
+            'position' => 26,
+            'enabled'  => 'isModEnabled("dolipointage")',
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
             'target'   => '',
             'user'     => 0,
         ];
@@ -265,7 +424,7 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 30,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->rights->dolipointage->lire',
+            'perms'    => '$user->hasRight("dolipointage", "consulter_tous")',
             'target'   => '',
             'user'     => 0,
         ];
@@ -280,7 +439,7 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 40,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->rights->dolipointage->gerer_tokens',
+            'perms'    => '$user->hasRight("dolipointage", "gerer_acces")',
             'target'   => '',
             'user'     => 0,
         ];
@@ -295,7 +454,7 @@ class modDolipointage extends DolibarrModules
             'langs'    => 'dolipointage@dolipointage',
             'position' => 50,
             'enabled'  => 'isModEnabled("dolipointage")',
-            'perms'    => '$user->rights->dolipointage->administrer',
+            'perms'    => '$user->hasRight("dolipointage", "administrer")',
             'target'   => '',
             'user'     => 0,
         ];
@@ -354,7 +513,7 @@ if (!$existing) {
     // N'existe pas → INSERT
     $this->db->query("INSERT INTO " . MAIN_DB_PREFIX . "const"
         . " (name, value, type, visible, note, entity)"
-        . " VALUES ('DOLIPOINTAGE_API_KEY', '" . $this->db->escape($new_key) . "', 'chaine', 0, 'Clé API n8n', " . (int)$conf->entity . ")");
+        . " VALUES ('DOLIPOINTAGE_API_KEY', '" . $this->db->escape($new_key) . "', 'chaine', 0, 'Cle API de la pointeuse NFC', " . (int)$conf->entity . ")");
 } elseif (empty($existing->value)) {
     // Existe mais vide → UPDATE
     $this->db->query("UPDATE " . MAIN_DB_PREFIX . "const"

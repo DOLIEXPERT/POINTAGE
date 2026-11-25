@@ -13,7 +13,7 @@ if (!$res) { die('Impossible de trouver main.inc.php.'); }
 dol_include_once('/dolipointage/lib/dolipointage.lib.php');
 $langs->loadLangs(['dolipointage@dolipointage']);
 
-if (!$user->rights->dolipointage->gerer_tokens) { accessforbidden(); }
+if (!$user->hasRight('dolipointage', 'gerer_acces')) { accessforbidden(); }
 
 $action         = GETPOST('action', 'aZ09');
 $fk_user_target = GETPOST('fk_user', 'int');
@@ -62,8 +62,38 @@ $sql_emp = "SELECT u.rowid, u.firstname, u.lastname, u.login,"
     . " FROM " . MAIN_DB_PREFIX . "user u"
     . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_tokens t"
     . "   ON t.fk_user=u.rowid AND t.entity=" . (int)$conf->entity . " AND t.revoked=0"
+    . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config uc"
+    . "   ON uc.fk_user=u.rowid AND uc.entity=" . (int)$conf->entity
     . " WHERE u.statut=1 AND u.entity IN (0," . (int)$conf->entity . ") AND u.employee=1"
+    // Un compte hors périmètre n'a pas à se voir proposer un lien de pointage :
+    // ce lien est un porteur permanent, et le proposer pour un compte de
+    // service n'a aucun sens. Exception volontaire : s'il détient déjà un lien
+    // actif, il reste affiché, sinon ce lien deviendrait irrévocable depuis
+    // cet écran.
+    . " AND (uc.concerne_pointage IS NULL OR uc.concerne_pointage=1 OR t.token_public IS NOT NULL)"
     . " ORDER BY u.lastname ASC, u.firstname ASC";
+
+// 4.37.c — QUI A REVOQUE UN LIEN, ET QUAND.
+//
+// revoked_dt et fk_revoked_by sont ecrits a chaque revocation, et la liste
+// ci-dessus ne montre que les liens ACTIFS : l'historique etait donc
+// structurellement invisible. Or c'est la preuve qu'une fenetre de secours a
+// ete refermee apres une panne de pointeuse — aujourd'hui, l'absence de lien
+// actif ne distingue pas « revoque ce soir » de « jamais genere ».
+$revocations = [];
+$res_rev = $db->query("SELECT t.fk_user, t.revoked_dt,"
+    . " ue.firstname as e_firstname, ue.lastname as e_lastname, ue.login as e_login,"
+    . " ur.firstname as r_firstname, ur.lastname as r_lastname"
+    . " FROM " . MAIN_DB_PREFIX . "dolipointage_tokens t"
+    . " LEFT JOIN " . MAIN_DB_PREFIX . "user ue ON ue.rowid = t.fk_user"
+    . " LEFT JOIN " . MAIN_DB_PREFIX . "user ur ON ur.rowid = t.fk_revoked_by"
+    . " WHERE t.entity = " . (int) $conf->entity
+    . " AND t.revoked = 1 AND t.revoked_dt IS NOT NULL"
+    . " ORDER BY t.revoked_dt DESC LIMIT 10");
+if ($res_rev) {
+    while ($o = $db->fetch_object($res_rev)) { $revocations[] = $o; }
+    $db->free($res_rev);
+}
 
 $res_emp = $db->query($sql_emp);
 $employees = [];
@@ -253,6 +283,30 @@ print '<button onclick="closeSetupModal()" class="button">Fermer</button>';
 print '<button onclick="copySetupUrl()" class="button button-save">📋 Copier le lien</button>';
 print '</div>';
 print '</div></div>';
+
+// ── Historique des revocations ───────────────────────────────────────
+if (!empty($revocations)) {
+    print '<div class="qr-section-wall" style="margin-top:22px">';
+    print '<div class="qr-section-title">Liens révoqués</div>';
+    print '<p class="qr-intro" style="margin-bottom:12px">Un lien révoqué ne fonctionne plus'
+        . ' dès la requête suivante. Cette liste est la preuve qu\'un accès a été refermé —'
+        . ' sans elle, l\'absence de lien actif ne distingue pas « révoqué » de'
+        . ' « jamais généré ».</p>';
+    print '<table class="qr-table"><thead><tr>';
+    print '<th>Employé</th><th>Révoqué le</th><th>Par</th>';
+    print '</tr></thead><tbody>';
+    foreach ($revocations as $rv) {
+        $nom_e = trim(($rv->e_firstname ?? '') . ' ' . ($rv->e_lastname ?? '')) ?: ($rv->e_login ?? '—');
+        $nom_r = trim(($rv->r_firstname ?? '') . ' ' . ($rv->r_lastname ?? ''));
+        print '<tr>';
+        print '<td class="qr-emp">' . dol_escape_htmltag($nom_e) . '</td>';
+        print '<td>' . dol_print_date($db->jdate($rv->revoked_dt), 'dayhour') . '</td>';
+        print '<td>' . dol_escape_htmltag($nom_r !== '' ? $nom_r : '—') . '</td>';
+        print '</tr>';
+    }
+    print '</tbody></table>';
+    print '</div>';
+}
 
 llxFooter();
 $db->close();
