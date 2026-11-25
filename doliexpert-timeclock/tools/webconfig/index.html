@@ -56,6 +56,10 @@
     width:100%; font:inherit; padding:7px 10px; border:1px solid var(--line);
     border-radius:7px; background:var(--card); color:var(--ink);
   }
+  .secret-row { display:flex; gap:6px; align-items:stretch; }
+  .secret-row input { flex:1; min-width:0; }
+  button.eye { padding:0 10px; display:flex; align-items:center; color:var(--muted); }
+  button.eye svg { width:18px; height:18px; }
   input:focus, select:focus { outline:2px solid var(--accent); outline-offset:-1px; border-color:var(--accent); }
   .hint { font-size:12px; color:var(--muted); margin-top:3px; }
   .key { font-family:var(--mono); font-size:11px; color:#8a97a8; }
@@ -175,7 +179,14 @@
 // Portees definies dans include/config.h
 const CFG_LOCAL = 1, CFG_SERVER = 2, CFG_SECRET = 4;
 const PREFIX = "#CFG#";
-const PAGE_VERSION = "1.3";
+const PAGE_VERSION = "1.4";
+const EYE_OPEN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/>' +
+  '<circle cx="12" cy="12" r="3"/></svg>';
+const EYE_SHUT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round"><path d="M17.9 17.9A10.4 10.4 0 0 1 12 19c-6.5 0-10-7-10-7' +
+  'a18.5 18.5 0 0 1 5.1-5.9M9.9 5.2A9.1 9.1 0 0 1 12 5c6.5 0 10 7 10 7a18.6 18.6 0 0 1-2.2 3.2M14.1 14.1' +
+  'a3 3 0 1 1-4.2-4.2"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
 const BAUD = 115200;
 
 const $ = (id) => document.getElementById(id);
@@ -185,6 +196,8 @@ let pending = null;              // une commande a la fois
 let schema = [], values = {}, lastScan = null;
 let loaded = false;                 // parametres reellement charges ?
 let waitTimer = null;               // attente active d'une pointeuse lente
+let closing = false;                // 1.4 : fermeture en cours, la lecture s'arrete
+let readDone = null;                // 1.4 : promesse de fin de la boucle de lecture
 
 // ---------------------------------------------------------------- console
 function log(text, kind) {
@@ -220,7 +233,7 @@ function setLink(connected, label) {
 async function connect() {
   try {
     port = await navigator.serial.requestPort();
-    await port.open({ baudRate: BAUD });
+    await openPort(port);
     // DTR et RTS pilotent EN et IO0 sur les cartes ESP32 : les laisser actifs
     // maintiendrait la carte en reset ou en mode telechargement.
     try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
@@ -244,10 +257,11 @@ async function connect() {
   }
 
   writer = port.writable.getWriter();
+  rxBuffer = "";
   setLink(true, "Connectee");
   banner("", "");
   log("--- port ouvert (" + BAUD + " bauds) ---", "sys");
-  readLoop();
+  readDone = readLoop();
 
   try {
     const hello = await handshake();
@@ -286,21 +300,51 @@ async function handshake(totalMs) {
   throw lastErr || new Error("aucune reponse");
 }
 
-async function disconnect() {
-  try { if (reader) await reader.cancel(); } catch (e) {}
-  try { if (writer) { writer.releaseLock(); writer = null; } } catch (e) {}
-  try { if (port) await port.close(); } catch (e) {}
+// 1.4 : ouverture tolerante. Deux cas obligeaient a fermer l'onglet :
+//  - apres un rechargement, Chrome libere le port de l'onglet precedent avec
+//    un leger retard -> NetworkError « Failed to open serial port » ;
+//  - apres un debranchement ou un redemarrage de la carte (l'ESP32-S3 en USB
+//    natif disparait puis revient), le meme objet port restait ouvert cote
+//    page -> InvalidStateError « port is already open ».
+// On ferme ce qui doit l'etre et on reessaie pendant ~4 s avant d'abandonner.
+async function openPort(p) {
+  for (let i = 0; ; i++) {
+    try { await p.open({ baudRate: BAUD }); return; }
+    catch (e) {
+      if (i >= 6 || (e.name !== "InvalidStateError" && e.name !== "NetworkError")) throw e;
+      if (i === 0) banner("Liberation du port en cours...", "info");
+      if (e.name === "InvalidStateError") { try { await p.close(); } catch (e2) {} }
+      await sleep(600);
+    }
+  }
+}
+
+// 1.4 : fermeture dans le bon ordre. Avant, la boucle de lecture reprenait un
+// lecteur entre reader.cancel() et port.close() : la fermeture echouait en
+// silence (flux verrouille), le port restait ouvert et la reconnexion -- ou le
+// rechargement de la page -- tombait sur un port occupe.
+async function disconnect(label) {
+  closing = true;
   stopWaiting();
+  if (pending) { const p = pending; pending = null; clearTimeout(p.timer); p.reject(new Error("port ferme")); }
+  try { if (reader) await reader.cancel(); } catch (e) {}
+  try { if (readDone) await readDone; } catch (e) {}
+  readDone = null;
+  try { if (writer) writer.releaseLock(); } catch (e) {}
+  writer = null;
+  try { if (port) await port.close(); }
+  catch (e) { log("--- fermeture du port : " + e.message + " ---", "sys"); }
   port = null;
   loaded = false;
-  setLink(false, "Non connectee");
+  closing = false;
+  setLink(false, label || "Non connectee");
   log("--- port ferme ---", "sys");
 }
 
 async function readLoop() {
   const decoder = new TextDecoder();
   try {
-    while (port && port.readable) {
+    while (port && port.readable && !closing) {
       reader = port.readable.getReader();
       try {
         while (true) {
@@ -318,9 +362,11 @@ async function readLoop() {
       } finally { reader.releaseLock(); reader = null; }
     }
   } catch (e) {
+    if (closing) return;
     log("--- liaison interrompue : " + e.message + " ---", "sys");
-    stopWaiting();
-    setLink(false, "Deconnectee");
+    // Fermer proprement, sinon le port reste ouvert cote page. Differe : la
+    // fermeture attend la fin de cette boucle (readDone).
+    setTimeout(() => disconnect("Deconnectee"), 0);
   }
 }
 
@@ -353,6 +399,18 @@ async function send(cmd, extra, timeoutMs) {
   }
 }
 
+// 1.4 : la console affichait le « set » en clair, mot de passe WiFi et cle API
+// compris (copie d'ecran, partage d'ecran...). On n'y montre plus que la
+// longueur d'un secret modifie ; ce qui part vers la pointeuse est inchange.
+function maskSecrets(cmd, extra, payload) {
+  if (cmd !== "set" || !extra || !extra.cfg) return payload;
+  const cfg = Object.assign({}, extra.cfg);
+  for (const f of schema)
+    if ((f.f & CFG_SECRET) && typeof cfg[f.k] === "string" && cfg[f.k] !== "***")
+      cfg[f.k] = cfg[f.k] ? "<nouveau, " + cfg[f.k].length + " car.>" : "<vide>";
+  return JSON.stringify(Object.assign({ cmd }, extra, { cfg }));
+}
+
 function sendOnce(cmd, extra, timeoutMs) {
   if (!writer) return Promise.reject(new Error("port ferme"));
   if (pending) return Promise.reject(new Error("une commande est deja en cours"));
@@ -365,7 +423,7 @@ function sendOnce(cmd, extra, timeoutMs) {
         reject(new Error("pas de reponse apres " + (timeoutMs / 1000) + " s"));
       }, timeoutMs || 6000)
     };
-    log("> " + payload, "tx");
+    log("> " + maskSecrets(cmd, extra, payload), "tx");
     writer.write(new TextEncoder().encode(payload + "\n")).catch((e) => {
       if (pending) { clearTimeout(pending.timer); pending = null; }
       reject(e);
@@ -472,12 +530,41 @@ function fieldNode(f) {
   input.dataset.key = f.k;
   input.dataset.type = f.t;
   input.dataset.orig = input.value;
-  wrap.appendChild(input);
+
+  if (secret) {
+    // 1.4 : bouton « oeil » pour verifier ce qu'on tape. Il ne peut montrer que
+    // la saisie : la valeur enregistree ne sort jamais de la pointeuse (elle
+    // arrive ici sous la forme "***"), c'est voulu.
+    const row = document.createElement("div");
+    row.className = "secret-row";
+    row.appendChild(input);
+    const eye = document.createElement("button");
+    eye.type = "button";
+    eye.className = "eye";
+    eye.title = "Afficher la saisie";
+    eye.setAttribute("aria-label", "Afficher la saisie");
+    eye.innerHTML = EYE_OPEN;
+    eye.onclick = (ev) => {
+      ev.preventDefault();                       // dans un <label> : pas de clic relaye
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      eye.innerHTML = show ? EYE_SHUT : EYE_OPEN;
+      eye.title = show ? "Masquer la saisie" : "Afficher la saisie";
+      eye.setAttribute("aria-label", eye.title);
+      input.focus();
+    };
+    row.appendChild(eye);
+    wrap.appendChild(row);
+  } else {
+    wrap.appendChild(input);
+  }
 
   if (secret && val === "***") {
     const h = document.createElement("div");
     h.className = "hint";
-    h.textContent = "Valeur enregistree, masquee. La laisser telle quelle pour ne pas la changer.";
+    h.textContent = "Valeur enregistree, masquee : la pointeuse ne la renvoie jamais, l'oeil ne " +
+                    "montre que ce que tu tapes. Laisse *** pour ne pas la changer, ou efface " +
+                    "et saisis la nouvelle valeur.";
     wrap.appendChild(h);
   }
   if (f.k === "wifi_ssid") {
@@ -615,7 +702,7 @@ if (!("serial" in navigator)) {
 } else {
   $("app").hidden = false;
   $("btnConnect").onclick = connect;
-  $("btnDisconnect").onclick = disconnect;
+  $("btnDisconnect").onclick = () => disconnect();
   $("btnSave").onclick = doSave;
   $("btnReload").onclick = () => loadAll().then(() => banner("Parametres rechargés depuis la pointeuse.", "info"))
                                           .catch((e) => banner("Echec : " + e.message, "err"));
@@ -623,8 +710,27 @@ if (!("serial" in navigator)) {
   $("btnTest").onclick = doTest;
   $("btnStatus").onclick = () => refreshStatus().catch((e) => banner("Echec : " + e.message, "err"));
   $("btnClear").onclick = () => { $("console").textContent = ""; };
-  navigator.serial.addEventListener("disconnect", () => {
-    if (port) { setLink(false, "Cable debranche"); log("--- peripherique retire ---", "sys"); port = null; }
+  navigator.serial.addEventListener("disconnect", (ev) => {
+    if (port && (!ev.target || ev.target === port) && !closing) {
+      log("--- peripherique retire ---", "sys");
+      disconnect("Cable debranche");             // 1.4 : fermer, et non oublier le port
+    }
+  });
+  // 1.4 : page restauree depuis le cache (bouton Precedent) apres un pagehide :
+  // le port a ete rendu, on repart d'un etat propre.
+  window.addEventListener("pageshow", (ev) => {
+    if (!ev.persisted) return;
+    closing = false; port = null; reader = null; writer = null; readDone = null; pending = null;
+    loaded = false; stopWaiting();
+    setLink(false, "Non connectee");
+  });
+  // 1.4 : rechargement ou fermeture de l'onglet -> on rend le port tout de
+  // suite, pour que la page suivante puisse l'ouvrir.
+  window.addEventListener("pagehide", () => {
+    closing = true;
+    try { if (reader) reader.cancel(); } catch (e) {}
+    try { if (writer) writer.releaseLock(); } catch (e) {}
+    try { if (port) port.close().catch(() => {}); } catch (e) {}
   });
   $("pageVer").textContent = "v" + PAGE_VERSION;
   setLink(false, "Non connectee");
