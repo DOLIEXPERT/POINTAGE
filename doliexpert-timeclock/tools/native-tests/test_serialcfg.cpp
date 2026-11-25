@@ -23,6 +23,9 @@ static bool wellFormed(const char* r, JsonDocument& doc) {
 static size_t fakeScan(char* o, size_t n)   { return (size_t)snprintf(o, n, "\"nets\":[{\"ssid\":\"ClanCampbell\",\"rssi\":-52,\"enc\":1}]"); }
 static size_t fakeStatus(char* o, size_t n) { return (size_t)snprintf(o, n, "\"wifi\":\"CONNECTED\",\"ip\":\"192.168.1.42\",\"rssi\":-52"); }
 static size_t failingTest(char* o, size_t n){ (void)o; (void)n; return 0; }
+static size_t fakeDiag(char* o, size_t n)   { return (size_t)snprintf(o, n, "\"boots\":7,\"prev\":{\"reason\":\"POWERON\"}"); }
+static bool   g_cleared = false;
+static void   fakeDiagClear() { g_cleared = true; }
 static bool   g_rebooted = false;
 static void   fakeReboot() { g_rebooted = true; }
 
@@ -32,7 +35,7 @@ int main() {
 
   Preferences::wipe();
   cfgstore::begin();
-  serialcfg::Hooks h = { fakeScan, fakeStatus, failingTest, fakeReboot };
+  serialcfg::Hooks h = { fakeScan, fakeStatus, failingTest, fakeReboot, fakeDiag, fakeDiagClear };
   serialcfg::begin(h);
 
   printf("\n[1] hello : identification du boitier\n");
@@ -125,12 +128,18 @@ int main() {
     check(wellFormed(r, d) && !strcmp(d["ip"] | "", "192.168.1.42"), "status : fragment integre");
     serialcfg::processLine("{\"cmd\":\"test\"}", r, sizeof(r));
     check(wellFormed(r, d) && d["ok"] == false, "hook en echec -> erreur propre (pas de trame cassee)");
+    serialcfg::processLine("{\"cmd\":\"diag\"}", r, sizeof(r));
+    check(wellFormed(r, d) && d["ok"] == true && (d["boots"] | 0) == 7, "diag (V2.3) : boite noire integree");
+    serialcfg::processLine("{\"cmd\":\"diagclear\"}", r, sizeof(r));
+    check(wellFormed(r, d) && d["ok"] == true && g_cleared, "diagclear (V2.3) : effacement demande");
   }
 
   printf("\n[9] Hooks absents : degradation propre\n");
   {
-    serialcfg::Hooks none = {nullptr, nullptr, nullptr, nullptr};
+    serialcfg::Hooks none = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     serialcfg::begin(none);
+    serialcfg::processLine("{\"cmd\":\"diag\"}", r, sizeof(r));
+    check(wellFormed(r, d) && d["ok"] == false, "diag sans hook -> non supportee (firmware < 2.3)");
     serialcfg::processLine("{\"cmd\":\"scan\"}", r, sizeof(r));
     check(wellFormed(r, d) && d["ok"] == false, "scan sans hook -> non supportee");
     serialcfg::processLine("{\"cmd\":\"reboot\"}", r, sizeof(r));

@@ -22,7 +22,7 @@ dol_include_once('/dolipointage/lib/dolipointage.lib.php');
 
 $langs->loadLangs(['dolipointage@dolipointage', 'admin']);
 
-if (!$user->admin) { accessforbidden(); }
+if (!$user->hasRight('dolipointage', 'gerer_acces')) { accessforbidden(); }
 if (empty($conf->dolipointage->enabled)) { accessforbidden('Module DOLIPOINTAGE non activé'); }
 
 $action = GETPOST('action', 'aZ09');
@@ -31,8 +31,15 @@ $action = GETPOST('action', 'aZ09');
 // LISTE DES EMPLOYÉS (avec repli sur les admins si vide)
 // ─────────────────────────────────────────────────────────────────────
 $list_users = [];
-$sql_users = "SELECT u.rowid, u.firstname, u.lastname"
+// Le périmètre est lu ici, mais il NE FILTRE PAS la liste : cet écran doit
+// continuer de montrer le badge d'un employé sorti du périmètre — c'est
+// justement celui dont on vient chercher la trace. Il sert seulement à dire
+// si un refus enregistré est encore d'actualité, ou s'il appartient au passé.
+$perimetre = [];
+$sql_users = "SELECT u.rowid, u.firstname, u.lastname, c.concerne_pointage"
     . " FROM " . MAIN_DB_PREFIX . "user u"
+    . " LEFT JOIN " . MAIN_DB_PREFIX . "dolipointage_user_config c"
+    . "   ON c.fk_user = u.rowid AND c.entity = " . (int)$conf->entity
     . " WHERE u.statut = 1 AND u.entity IN (0, " . (int)$conf->entity . ")"
     . " AND u.employee = 1"
     . " ORDER BY u.lastname ASC";
@@ -40,6 +47,10 @@ $resql_users = $db->query($sql_users);
 if ($resql_users) {
     while ($obj = $db->fetch_object($resql_users)) {
         $list_users[$obj->rowid] = trim($obj->firstname . ' ' . $obj->lastname);
+        // NULL ou 1 le laisse dedans, seul un 0 explicite l'en sort — la même
+        // règle que partout ailleurs dans le module.
+        $perimetre[$obj->rowid] = ($obj->concerne_pointage === null)
+            || ((int) $obj->concerne_pointage === 1);
     }
     $db->free($resql_users);
 }
@@ -62,7 +73,7 @@ if (empty($list_users)) {
 // ─────────────────────────────────────────────────────────────────────
 
 // ── Enregistrement de la grille employé → UID (édition manuelle) ────
-if ($action === 'save' && $user->admin) {
+if ($action === 'save' && $user->hasRight('dolipointage', 'gerer_acces')) {
     $error = 0;
     $now = dol_now();
 
@@ -82,14 +93,21 @@ if ($action === 'save' && $user->admin) {
         $seen[$hex] = $uid_user;
     }
 
+    // Le libelle suit le badge : il n'a de sens que s'il y en a un.
+    $submitted_lbl = [];
+    foreach ($list_users as $uid_user => $uname) {
+        $submitted_lbl[$uid_user] = trim((string) GETPOST('label_' . (int) $uid_user, 'alphanohtml'));
+    }
+
     if (!$error) {
         $current = [];
-        $sqlc = "SELECT rowid, fk_user, uid_hex FROM " . MAIN_DB_PREFIX . "dolipointage_badges"
+        $sqlc = "SELECT rowid, fk_user, uid_hex, label FROM " . MAIN_DB_PREFIX . "dolipointage_badges"
             . " WHERE entity = " . (int)$conf->entity;
         $resc = $db->query($sqlc);
         if ($resc) {
             while ($o = $db->fetch_object($resc)) {
-                $current[$o->fk_user] = ['rowid' => $o->rowid, 'uid' => $o->uid_hex];
+                $current[$o->fk_user] = ['rowid' => $o->rowid, 'uid' => $o->uid_hex,
+                                         'label' => (string) $o->label];
             }
             $db->free($resc);
         }
@@ -106,17 +124,23 @@ if ($action === 'save' && $user->admin) {
                     if (!$r) { $ok = false; break; }
                 }
             } elseif ($has) {
-                if ($current[$uid_user]['uid'] !== $hex) {
+                $lbl_new = isset($submitted_lbl[$uid_user]) ? $submitted_lbl[$uid_user] : '';
+                if ($current[$uid_user]['uid'] !== $hex
+                    || $current[$uid_user]['label'] !== $lbl_new) {
                     $r = $db->query("UPDATE " . MAIN_DB_PREFIX . "dolipointage_badges"
-                        . " SET uid_hex = '" . $db->escape($hex) . "'"
+                        . " SET uid_hex = '" . $db->escape($hex) . "',"
+                        . " label = " . ($lbl_new === '' ? "NULL" : "'" . $db->escape($lbl_new) . "'")
                         . " WHERE rowid = " . (int)$current[$uid_user]['rowid']);
                     if (!$r) { $ok = false; break; }
                 }
             } else {
+                $lbl_new = isset($submitted_lbl[$uid_user]) ? $submitted_lbl[$uid_user] : '';
                 $r = $db->query("INSERT INTO " . MAIN_DB_PREFIX . "dolipointage_badges"
-                    . " (entity, fk_user, uid_hex, uid_type, revoked, date_creation)"
+                    . " (entity, fk_user, uid_hex, uid_type, label, revoked, date_creation)"
                     . " VALUES (" . (int)$conf->entity . ", " . (int)$uid_user . ", '"
-                    . $db->escape($hex) . "', 'MIFARE', 0, '" . $db->idate($now) . "')");
+                    . $db->escape($hex) . "', 'MIFARE', "
+                    . ($lbl_new === '' ? "NULL" : "'" . $db->escape($lbl_new) . "'")
+                    . ", 0, '" . $db->idate($now) . "')");
                 if (!$r) { $ok = false; break; }
             }
         }
@@ -140,7 +164,7 @@ if ($action === 'save' && $user->admin) {
 }
 
 // ── Attribution d'un badge en attente à un employé (1 clic) ─────────
-if ($action === 'associate' && $user->admin) {
+if ($action === 'associate' && $user->hasRight('dolipointage', 'gerer_acces')) {
     $uid     = strtoupper(preg_replace('/[^0-9A-Fa-f]/', '', (string) GETPOST('uid', 'alphanohtml')));
     $fk_user = (int) GETPOST('fk_user', 'int');
 
@@ -192,7 +216,7 @@ if ($action === 'associate' && $user->admin) {
 }
 
 // ── Retirer un badge en attente sans l'attribuer ────────────────────
-if ($action === 'ignore' && $user->admin) {
+if ($action === 'ignore' && $user->hasRight('dolipointage', 'gerer_acces')) {
     $uid = strtoupper(preg_replace('/[^0-9A-Fa-f]/', '', (string) GETPOST('uid', 'alphanohtml')));
     if ($uid !== '') {
         $db->query("DELETE FROM " . MAIN_DB_PREFIX . "dolipointage_pending_badges"
@@ -210,12 +234,31 @@ if ($action === 'ignore' && $user->admin) {
 
 // Badges actuels : fk_user => uid_hex
 $badges = [];
-$sqlb = "SELECT fk_user, uid_hex FROM " . MAIN_DB_PREFIX . "dolipointage_badges"
+// Et, à part, les présentations refusées faute de périmètre. Dans un tableau
+// séparé et non dans $badges, qui est une simple chaîne consommée à trois
+// endroits — en changer la forme casserait le reste de l'écran.
+$refus  = [];
+// 4.37.e — label et uid_type existent en colonnes : le premier n'etait NI
+// ecrit NI lu, le second ecrit a l'enrolement puis jamais affiche. Le jour ou
+// un employe a deux badges ou en perd un, la liste ne montrait que des
+// identifiants hexadecimaux.
+$libelles = [];
+$sqlb = "SELECT fk_user, uid_hex, uid_type, label, refus_perimetre_dt, refus_perimetre_nb"
+    . " FROM " . MAIN_DB_PREFIX . "dolipointage_badges"
     . " WHERE entity = " . (int)$conf->entity . " AND revoked = 0";
 $resb = $db->query($sqlb);
 if ($resb) {
     while ($o = $db->fetch_object($resb)) {
-        $badges[$o->fk_user] = $o->uid_hex;
+        $badges[$o->fk_user]   = $o->uid_hex;
+        $libelles[$o->fk_user] = ['label' => (string) $o->label, 'type' => (string) $o->uid_type];
+        // NULL = jamais refusé. Un compteur à zéro ne peut pas exister : la
+        // colonne n'est écrite qu'au premier refus, et elle vaut 1 dès lors.
+        if ($o->refus_perimetre_nb !== null && (int) $o->refus_perimetre_nb > 0) {
+            $refus[$o->fk_user] = [
+                'nb' => (int) $o->refus_perimetre_nb,
+                'dt' => $o->refus_perimetre_dt,
+            ];
+        }
     }
     $db->free($resb);
 }
@@ -330,11 +373,12 @@ print '<table class="noborder centpercent">';
 print '<tr class="liste_titre">';
 print '<td>Employé</td>';
 print '<td>UID du badge NFC</td>';
+print '<td>Libellé</td>';
 print '<td>État</td>';
 print '</tr>';
 
 if (empty($list_users)) {
-    print '<tr class="oddeven"><td colspan="3">Aucun employé actif trouvé.</td></tr>';
+    print '<tr class="oddeven"><td colspan="4">Aucun employé actif trouvé.</td></tr>';
 } else {
     foreach ($list_users as $uid_user => $uname) {
         $val = isset($badges[$uid_user]) ? $badges[$uid_user] : '';
@@ -343,9 +387,50 @@ if (empty($list_users)) {
         print '<td><input type="text" name="uid_' . (int)$uid_user . '" class="flat" value="'
             . dol_escape_htmltag($val) . '" placeholder="04A3B2C1" maxlength="32"'
             . ' style="width:220px; font-family:monospace; text-transform:uppercase;"></td>';
+        $lib_cur = isset($libelles[$uid_user]) ? $libelles[$uid_user]['label'] : '';
+        $typ_cur = isset($libelles[$uid_user]) ? $libelles[$uid_user]['type']  : '';
+        print '<td><input type="text" name="label_' . (int)$uid_user . '" class="flat" value="'
+            . dol_escape_htmltag($lib_cur) . '" placeholder="porte-clés, carte bleue…" maxlength="64"'
+            . ' style="width:170px;"' . ($val === '' ? ' disabled' : '') . '>';
+        if ($typ_cur !== '') {
+            print '<br><small class="opacitymedium">' . dol_escape_htmltag($typ_cur) . '</small>';
+        }
+        print '</td>';
+
         print '<td>' . ($val !== ''
             ? '<span class="badge badge-success">Badge attribué</span>'
-            : '<span class="opacitymedium">— aucun —</span>') . '</td>';
+            : '<span class="opacitymedium">— aucun —</span>');
+
+        // La trace des présentations refusées. C'est la réponse à « j'ai badgé,
+        // pourtant » : le passage n'a produit aucun pointage, mais il a laissé
+        // sa marque ici.
+        if (isset($refus[$uid_user])) {
+            $r  = $refus[$uid_user];
+            $ts = $db->jdate($r['dt']);
+            // Le temps du verbe suit l'état du jour. Sans cette distinction,
+            // l'écran alarmerait sur une situation déjà réglée : un employé
+            // réintégré depuis continuerait d'afficher un avertissement au
+            // présent, et personne ne saurait si le problème dure encore.
+            $encore = empty($perimetre[$uid_user]);
+            print '<br><span style="display:inline-block;margin-top:5px;font-size:11px;'
+                . 'font-weight:700;color:#92400e;background:#fffbeb;border:1px solid #fde68a;'
+                . 'border-radius:9px;padding:2px 9px" title="'
+                . dol_escape_htmltag($encore
+                    ? 'Ce badge a été présenté à la pointeuse alors que son porteur est hors du'
+                      . ' périmètre du pointage. Aucune heure n\'a été enregistrée, et aucune ne'
+                      . ' le sera tant qu\'il en restera exclu.'
+                    : 'Ce badge a été refusé quand son porteur était hors du périmètre. Il y est'
+                      . ' revenu depuis : ses présentations sont de nouveau enregistrées.')
+                . '">'
+                . ($r['nb'] > 1 ? $r['nb'] . ' présentations refusées' : '1 présentation refusée')
+                . ($ts ? ' · dernière le ' . dol_print_date($ts, 'dayhour') : '')
+                . '</span>';
+            if (!$encore) {
+                print ' <span class="opacitymedium" style="font-size:11px">'
+                    . 'de nouveau dans le périmètre</span>';
+            }
+        }
+        print '</td>';
         print '</tr>';
     }
 }

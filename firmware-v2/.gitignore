@@ -1,0 +1,9 @@
+# Artefacts locaux du firmware V2
+.pio/
+include/secrets.h
+tools/native-tests/ArduinoJson.h
+tools/native-tests/test_config
+tools/native-tests/test_serialcfg
+tools/preview/obj/
+tools/preview/preview
+tools/preview/out/

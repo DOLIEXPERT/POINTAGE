@@ -12,7 +12,7 @@ namespace serialcfg {
 
 const char* const REPLY_PREFIX = "#CFG#";
 
-static Hooks g_hooks = {nullptr, nullptr, nullptr, nullptr};
+static Hooks g_hooks = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
 
 // --- Helpers de reponse -----------------------------------------------------
 
@@ -28,7 +28,7 @@ static size_t fail(char* out, size_t n, const char* cmd, const char* msg) {
 static size_t fromHook(char* out, size_t n, const char* cmd,
                        size_t (*hook)(char*, size_t)) {
   if (!hook) return fail(out, n, cmd, "commande non supportee par ce firmware");
-  char frag[1400];
+  static char frag[1800];   // static : la reponse diag est volumineuse, pas sur la pile
   size_t fn = hook(frag, sizeof(frag));
   if (fn == 0) return fail(out, n, cmd, "echec");
   int w = snprintf(out, n, "%s{\"cmd\":\"%s\",\"ok\":true,%s}", REPLY_PREFIX, cmd, frag);
@@ -146,6 +146,15 @@ size_t processLine(const char* line, char* out, size_t outSize) {
   if (!strcmp(cmd, "scan"))   return fromHook(out, outSize, "scan",   g_hooks.wifiScan);
   if (!strcmp(cmd, "status")) return fromHook(out, outSize, "status", g_hooks.status);
   if (!strcmp(cmd, "test"))   return fromHook(out, outSize, "test",   g_hooks.apiTest);
+  if (!strcmp(cmd, "diag"))   return fromHook(out, outSize, "diag",   g_hooks.diag);
+
+  if (!strcmp(cmd, "diagclear")) {
+    if (!g_hooks.diagClear) return fail(out, outSize, "diagclear", "commande non supportee par ce firmware");
+    g_hooks.diagClear();
+    int w = snprintf(out, outSize, "%s{\"cmd\":\"diagclear\",\"ok\":true}", REPLY_PREFIX);
+    if (w < 0 || (size_t)w >= outSize) { out[0] = '\0'; return 0; }
+    return (size_t)w;
+  }
 
   if (!strcmp(cmd, "reboot")) {
     if (!g_hooks.reboot) return fail(out, outSize, "reboot", "commande non supportee par ce firmware");
@@ -171,6 +180,8 @@ static void printHelp() {
   Serial.println("Taper une commande puis Entree :");
   Serial.println("  {\"cmd\":\"hello\"}    identite du boitier");
   Serial.println("  {\"cmd\":\"status\"}   etat : WiFi, IP, heure, memoire");
+  Serial.println("  {\"cmd\":\"diag\"}     boite noire : ce qui s'est passe avant le dernier redemarrage");
+  Serial.println("  {\"cmd\":\"diagclear\"} efface la boite noire");
   Serial.println("  {\"cmd\":\"test\"}     teste l'API Dolibarr (n'ecrit rien)");
   Serial.println("  {\"cmd\":\"scan\"}     reseaux WiFi visibles");
   Serial.println("  {\"cmd\":\"get\"}      configuration courante");
@@ -213,7 +224,7 @@ void handle() {
       continue;                              // sinon : echo ou trace, on ignore
     }
 
-    static char out[2048];
+    static char out[2560];
     size_t n = tooLong
       ? fail(out, sizeof(out), "?", "ligne trop longue")
       : processLine(p, out, sizeof(out));

@@ -1,0 +1,26 @@
+-- Index pour llx_dolipointage_planning
+--
+-- Volontairement minimal : la clé unique uk_dolipointage_planning
+-- (entity, fk_user, date_debut, scenario, jour_semaine, ordre) sert déjà
+-- toutes les lectures du moteur, qui filtrent toujours sur entity + fk_user
+-- en tête, puis sur la date de version. Un index sur (entity) ou sur
+-- (entity, fk_user, date_debut) ferait double emploi avec son préfixe et
+-- n'est donc pas créé.
+--
+-- Seul fk_user seul mérite son index : il n'est pas en tête de la clé unique,
+-- et les écrans de suppression/contrôle d'un employé l'interrogent sans entity.
+--
+-- ⚠ CE FICHIER N'A PAS CHANGÉ AU SCHÉMA 1.5.0, ET L'EMPREINTE D'INDEX
+-- CHANGE QUAND MÊME.
+--
+-- La clé unique est déclarée dans le CREATE TABLE, pas ici — mais elle compte
+-- dans information_schema.STATISTICS, d'où se calcule l'empreinte. Elle passe
+-- de 5 à 6 colonnes : l'empreinte d'index de cette table ne vaudra plus
+-- 85aa335d5ee091ce90f833c858d2ca4f, et son nombre de lignes passe de 3 à 4.
+--
+-- C'est la première fois du chantier que cette empreinte bouge. Sur les
+-- migrations précédentes elle servait de témoin — sa stabilité prouvait que
+-- l'ALTER n'avait fait qu'ajouter des colonnes. Ici elle DOIT bouger, et
+-- c'est sa nouvelle valeur qui devient le témoin des instances suivantes.
+
+ALTER TABLE llx_dolipointage_planning ADD INDEX idx_dolipointage_planning_user (fk_user);

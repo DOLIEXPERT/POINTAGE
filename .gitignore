@@ -36,3 +36,10 @@ documents/
 # ---- Tests natifs (artefacts locaux) ----
 doliexpert-timeclock/tools/native-tests/ArduinoJson.h
 doliexpert-timeclock/tools/native-tests/test_config
+
+# ---- Sauvegardes manuelles (25/11/2026) ----
+*.bak
+*.bak.*
+_sauvegarde_*/
+backup-v*/
+correctif-staging-401/
