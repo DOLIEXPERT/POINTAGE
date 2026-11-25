@@ -41,7 +41,9 @@ const check = (ok, what) => { total++; if (!ok) { fails++; console.log('  FAIL '
       switch (m.cmd) {
         case 'hello':  return reply({cmd:'hello',ok:true,product:'DoliExpert Timeclock',fw:'2.0',proto:1,provisioned:true});
         case 'schema': return reply({cmd:'schema',ok:true,fields:FIELDS});
-        case 'get':    return reply({cmd:'get',ok:true,cfg:VALUES});
+        // Comme le firmware : les secrets sortent toujours en "***".
+        case 'get':    return reply({cmd:'get',ok:true,cfg:Object.assign({}, VALUES,
+                          { wifi_pass: VALUES.wifi_pass ? '***' : '', api_key: VALUES.api_key ? '***' : '' })});
         case 'set': {
           let ch = 0;
           for (const k in m.cfg) {
@@ -62,26 +64,47 @@ const check = (ok, what) => { total++; if (!ok) { fails++; console.log('  FAIL '
       }
     }
 
-    const fakeSerial = {
-      addEventListener() {},
-      requestPort: async () => ({
-        open: async () => {},
-        close: async () => {},
-        setSignals: async () => {},
-        readable: new ReadableStream({ start(c) {
-          push = (s) => c.enqueue(enc.encode(s));
-          // traces de demarrage, puis la carte devient repondante
+    // Port simule FIDELE a Chrome (1.4) : UN SEUL objet port, rendu a chaque
+    // requestPort ; open() refuse un port deja ouvert (InvalidStateError) ;
+    // close() refuse tant qu'un lecteur ou un redacteur verrouille un flux
+    // (TypeError). C'est ce qui piegeait la page 1.3 apres une deconnexion.
+    const listeners = {};
+    const fakePort = {
+      isOpen: false, readable: null, writable: null, opens: 0, closes: 0, closeErrors: 0,
+      async open() {
+        if (this.isOpen) throw new DOMException('The port is already open.', 'InvalidStateError');
+        this.isOpen = true; this.opens++; booted = false;
+        this.readable = new ReadableStream({ start(c) {
+          push = (s) => { try { c.enqueue(enc.encode(s)); } catch (e) {} };
           setTimeout(() => push('rst:0x1 (POWERON_RESET),boot:0x13\r\n'), 100);
           setTimeout(() => push('=== DoliExpert Timeclock V2.0 ===\r\n'), 400);
           setTimeout(() => push('WIFI Connecte. IP: 192.168.1.139\r\n'), 2200);
           setTimeout(() => { booted = true; push('Pret.\r\n'); }, BOOT_MS);
           setTimeout(() => push('[18:22:30] NFC  IDLE -> CARD_READ\r\n'), BOOT_MS + 300);
-        }}),
-        writable: new WritableStream({ write(chunk) {
+        }});
+        this.writable = new WritableStream({ write(chunk) {
           const txt = new TextDecoder().decode(chunk);
           txt.split(/[\r\n]/).filter(Boolean).forEach(onLine);
-        }})
-      })
+        }});
+      },
+      async close() {
+        if (!this.isOpen) throw new DOMException('The port is already closed.', 'InvalidStateError');
+        if (this.readable.locked || this.writable.locked) {
+          this.closeErrors++;
+          throw new TypeError('Cannot cancel a locked stream');
+        }
+        this.isOpen = false; this.closes++; this.readable = null; this.writable = null;
+      },
+      setSignals: async () => {}
+    };
+    window.__port = fakePort;
+    window.__unplug = () => {            // cable arrache : flux en erreur + evenement
+      if (fakePort.readable) { try { push = null; } catch (e) {} }
+      (listeners.disconnect || []).forEach((h) => h({ target: fakePort }));
+    };
+    const fakeSerial = {
+      addEventListener(type, h) { (listeners[type] = listeners[type] || []).push(h); },
+      requestPort: async () => fakePort
     };
     // Chromium expose navigator.serial en propriete non modifiable :
     // l'affectation directe serait ignoree.
@@ -166,6 +189,50 @@ const check = (ok, what) => { total++; if (!ok) { fails++; console.log('  FAIL '
   check(setCmd.cfg.site_name === 'Atelier PL', "nouvelle valeur transmise");
   check(typeof setCmd.cfg.backlight_s === 'number', "les entiers sont transmis en nombres, pas en texte");
   check((await page.inputValue('#form input[data-key="site_name"]')) === 'Atelier PL', "formulaire recharge apres sauvegarde");
+
+  console.log('\n[8] Oeil sur les champs secrets (1.4)');
+  const keySel = '#form input[data-key="api_key"]';
+  const eyeSel = '#form label.field:has(input[data-key="api_key"]) button.eye';
+  check(await page.isVisible(eyeSel), "bouton oeil present sur la cle API");
+  check(await page.isVisible('#form label.field:has(input[data-key="wifi_pass"]) button.eye'), "bouton oeil present sur le mot de passe WiFi");
+  check(!(await page.isVisible('#form label.field:has(input[data-key="site_name"]) button.eye')), "pas d'oeil sur un champ ordinaire");
+  await page.fill(keySel, 'NouvelleCle42');
+  await page.click(eyeSel);
+  check((await page.getAttribute(keySel, 'type')) === 'text', "clic : la saisie devient lisible");
+  check((await page.inputValue(keySel)) === 'NouvelleCle42', "la saisie est conservee");
+  await page.click(eyeSel);
+  check((await page.getAttribute(keySel, 'type')) === 'password', "second clic : la saisie est de nouveau masquee");
+
+  console.log('\n[9] Secrets masques dans la console (1.4)');
+  await page.fill('#form input[data-key="wifi_pass"]', 'MotDePasseSecret');
+  await page.click('#btnSave');
+  await page.waitForFunction(() => window.__sent.some(l => l.includes('MotDePasseSecret')), null, { timeout: 5000 });
+  await page.waitForTimeout(300);
+  const cons2 = await page.textContent('#console');
+  check(!cons2.includes('MotDePasseSecret') && !cons2.includes('NouvelleCle42'), "aucun secret en clair dans la console");
+  check(cons2.includes('<nouveau, 16 car.>'), "la console indique seulement la longueur du secret modifie");
+  const sent2 = await page.evaluate(() => window.__sent);
+  const set2 = JSON.parse(sent2.filter(l => l.includes('"set"')).pop());
+  check(set2.cfg.wifi_pass === 'MotDePasseSecret', "la pointeuse recoit bien la vraie valeur");
+
+  console.log('\n[10] Deconnexion puis reconnexion dans le meme onglet (1.4)');
+  await page.click('#btnDisconnect');
+  await page.waitForFunction(() => document.getElementById('linkText').textContent === 'Non connectee', null, { timeout: 5000 });
+  let ps = await page.evaluate(() => ({ open: window.__port.isOpen, err: window.__port.closeErrors }));
+  check(!ps.open, "le port est reellement ferme (il restait ouvert en 1.3)");
+  check(ps.err === 0, "aucune fermeture refusee pour flux verrouille");
+  await page.click('#btnConnect');
+  await page.waitForFunction(() => document.getElementById('linkText').textContent === 'Connectee', null, { timeout: 10000 });
+  await page.waitForSelector('#banner .msg.ok', { timeout: 30000 });
+  check((await page.textContent('#banner')).includes('parametres charges'), "reconnexion reussie sans fermer l'onglet");
+
+  console.log('\n[11] Cable debranche puis rebranche (1.4)');
+  await page.evaluate(() => window.__unplug());
+  await page.waitForFunction(() => document.getElementById('linkText').textContent === 'Cable debranche', null, { timeout: 5000 });
+  check(!(await page.evaluate(() => window.__port.isOpen)), "le port est ferme apres le debranchement");
+  await page.click('#btnConnect');
+  await page.waitForSelector('#banner .msg.ok', { timeout: 30000 });
+  check((await page.textContent('#linkText')) === 'Connectee', "reconnexion apres rebranchement");
 
   await page.screenshot({ path: path.join(__dirname, 'page.png'), fullPage: true });
   console.log('\n' + (fails ? 'ECHEC' : 'TOUT PASSE') + '  ' + (total - fails) + '/' + total + ' assertions\n');
