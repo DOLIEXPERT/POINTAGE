@@ -1,0 +1,20 @@
+# DoliPointage - dossier public/ (API de la pointeuse)
+#
+# La pointeuse ESP32 ne sait pas repondre a une authentification HTTP Basic
+# (dossier protege ISPConfig "Members Only", comme /gestion-staging/). Elle
+# recevait une page HTML 401 au lieu du JSON -> PARSEERR a chaque badge.
+# L'API a sa propre cle : on leve ici la protection Apache, pour ce dossier
+# uniquement. Le reste de l'instance reste protege.
+#
+# Sans effet sur une instance non protegee (production).
+
+<IfModule mod_authz_core.c>
+    # Apache 2.4 : les regles d'un sous-dossier remplacent celles du parent
+    Require all granted
+</IfModule>
+<IfModule !mod_authz_core.c>
+    # Apache 2.2
+    Satisfy Any
+    Order allow,deny
+    Allow from all
+</IfModule>

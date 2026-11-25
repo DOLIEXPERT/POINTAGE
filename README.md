@@ -7,14 +7,21 @@ Solution de pointage horaire par badge NFC, developpee par
 
 | Dossier | Role |
 |---|---|
-| `doliexpert-timeclock/` | Firmware ESP32 (PlatformIO) — lecteur RFID/NFC RC522, LCD 20x4 I2C, buzzer, PIR |
+| `doliexpert-timeclock/` | Pointeuse V1 — firmware ESP32 (PlatformIO), RC522, LCD 20x4 I2C, buzzer, PIR |
+| `firmware-v2/` | Pointeuse V2 — firmware ESP32-S3, ecran TFT, PN532 |
+| `pointeuse-v2-diag/` | Programme de diagnostic du cablage V2 + plan de cablage PDF |
 | `dolipointage/` | Module Dolibarr — API de pointage, admin, badges, conges, plannings, QR codes |
 
-Les deux briques evoluent ensemble : le firmware appelle l'API du module.
+Les briques evoluent ensemble : les firmwares appellent l'API du module.
+
+**Ce depot est la reference depuis le 25/11/2026**, firmware comme module.
+`DOLIPOINTAGE_WASSIM` et `DOLIPOINTAGE_CHRISTOPHE` sont figes : le module y a
+ete repris avec son historique complet. Les documents de travail (audits,
+constats de securite) restent dans `DOLIPOINTAGE_DOCS`, volontairement separe.
 
 ## Firmware ESP32 — `doliexpert-timeclock/`
 
-Version courante : **V1.8**
+Version courante : **V2.3** (voir `include/config.h`, `FW_VERSION`)
 
 ### Materiel / brochage
 
